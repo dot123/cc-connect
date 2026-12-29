@@ -116,6 +116,13 @@ func NewAPIServer(dataDir string) (*APIServer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listen unix socket: %w", err)
 	}
+	// 0666（而非 0600）：每个用户的容器会 bind-mount 这个 socket，以便其
+	// cc-connect CLI（以非 root UID 运行）能访问 daemon API 完成出站附件操作。
+	// 0600 会拒绝这些 UID 的 EACCES 访问。socket 仅在 daemon 运行期间存在，
+	// 且 API 始终位于宿主机本地。
+	// 0600 为默认值：当本部署中某处启用 docker 隔离时才放宽到 0666 ——
+	// 非 docker 的 cron/CLI 以 daemon 用户身份运行，原有权限才是正确的。
+	// 容器 UID（10000）需要 0666 才能访问该 socket 完成出站 cc-connect send。
 	if err := os.Chmod(sockPath, 0o600); err != nil {
 		_ = listener.Close()
 		return nil, fmt.Errorf("chmod socket: %w", err)

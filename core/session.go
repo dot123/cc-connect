@@ -69,8 +69,12 @@ type Session struct {
 	// — use whatever the agent's default is".
 	ActiveProvider string         `json:"active_provider,omitempty"`
 	History        []HistoryEntry `json:"history"`
-	CreatedAt      time.Time      `json:"created_at"`
-	UpdatedAt      time.Time      `json:"updated_at"`
+	// chatLogger mirrors every appended history entry to an external sink
+	// (docker isolation's chats/ export). Not persisted — re-installed by the
+	// engine when the session becomes active.
+	chatLogger func(entry HistoryEntry)
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 	// LastUserActivity records when a real user message was last received.
 	// Unlike UpdatedAt (bumped by every session.Unlock including heartbeats and
 	// unsolicited agent output), this field is only updated when the engine
@@ -253,14 +257,40 @@ func (s *Session) AddHistory(role, content string) {
 // AddHistoryWithMsgID appends a conversation entry tagged with the originating
 // platform message ID so callers can correlate history entries without rewriting message text.
 func (s *Session) AddHistoryWithMsgID(role, content, platformMsgID string) {
+	s.AddHistoryWithMsgIDAndAttachments(role, content, platformMsgID, nil)
+}
+
+// AddHistoryWithMsgIDAndAttachments is AddHistoryWithMsgID plus the file
+// identities exchanged with this entry (user→bot inbound files, or bot→user
+// outbound sends). Empty attachments keeps the JSONL line identical to the
+// plain form.
+func (s *Session) AddHistoryWithMsgIDAndAttachments(role, content, platformMsgID string, attachments []string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.History = append(s.History, HistoryEntry{
+	entry := HistoryEntry{
 		Role:          role,
 		Content:       content,
 		Timestamp:     time.Now(),
 		PlatformMsgID: platformMsgID,
-	})
+		Attachments:   attachments,
+	}
+	s.History = append(s.History, entry)
+	logger := s.chatLogger
+	s.mu.Unlock()
+	// Chat mirror (docker isolation's chats/ export) runs outside the lock:
+	// disk I/O must never block history appends or risk re-entrance.
+	if logger != nil {
+		logger(entry)
+	}
+}
+
+// SetChatLogger installs a mirror callback invoked with every history entry
+// appended through AddHistory*. Used by docker isolation to export the
+// conversation into the user's chats/ directory (per-chat, per-date JSONL).
+// nil removes the mirror.
+func (s *Session) SetChatLogger(fn func(entry HistoryEntry)) {
+	s.mu.Lock()
+	s.chatLogger = fn
+	s.mu.Unlock()
 }
 
 // SeedHistoryIfEmpty imports a backend transcript without duplicating history

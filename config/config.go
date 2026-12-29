@@ -84,6 +84,32 @@ func validateRunAsEnv(prefix string, envVars []string) error {
 	return nil
 }
 
+// validateDockerIsolation 校验 docker 按用户隔离的设置。
+// Docker 隔离为每个用户作用域挂载固定的 /workspace，因此与多工作区模式
+// （按频道路由 work_dir）不兼容 —— 应当拒绝该组合，而不是让每个频道
+// 静默地坍缩成同一工作区。
+func validateDockerIsolation(prefix string, d DockerProjectIsolationConfig, mode string) error {
+	enabled := d.Enabled != nil && *d.Enabled
+	if !enabled {
+		return nil
+	}
+	if d.Image == "" {
+		return fmt.Errorf("config: %s.docker.image is required when docker.enabled is true", prefix)
+	}
+	if mode == "multi-workspace" {
+		return fmt.Errorf("config: %s.docker.enabled is not compatible with mode = %q (container isolation mounts a fixed per-user workspace; use single-workspace mode)", prefix, mode)
+	}
+	if d.IdleStopMins != nil && *d.IdleStopMins < 0 {
+		return fmt.Errorf("config: %s.docker.idle_stop_mins must be >= 0", prefix)
+	}
+	for _, v := range []string{d.Memory, d.CPUs, d.Network, d.ExecUser} {
+		if strings.ContainsAny(v, " \t\n\r") {
+			return fmt.Errorf("config: %s.docker values must not contain whitespace", prefix)
+		}
+	}
+	return nil
+}
+
 func validateRunAsUser(prefix, name string) error {
 	if name == "" {
 		return nil
@@ -508,6 +534,21 @@ func expandUserPath(path string) string {
 	return path
 }
 
+// DockerProjectIsolationConfig 为项目启用基于 Docker 的 per-(Bot+Platform+User)
+// 容器隔离。各会话作用域在长期容器中运行其 agent CLI，容器创建于
+// <data_root>/bots/<project>/users/<hash>/ 目录下。
+// 容器永远不会被删除；空闲容器在 idle_stop_mins 后被停止。
+type DockerProjectIsolationConfig struct {
+	Enabled      *bool  `toml:"enabled"`                  // 总开关；默认 false
+	Image        string `toml:"image"`                    // 启用时必填；包含 agent CLI 的运行时镜像
+	DataRoot     string `toml:"data_root"`                // 留空 = <cc_data_dir>/docker
+	IdleStopMins *int   `toml:"idle_stop_mins,omitempty"` // 0/留空 = 从不自动停止；设计默认 300
+	Memory       string `toml:"memory"`                   // 例如 "1g"；留空 = 使用宿主机默认
+	CPUs         string `toml:"cpus"`                     // 例如 "0.5"；留空 = 使用宿主机默认
+	Network      string `toml:"network"`                  // 例如 "cc-net-botA"；留空 = 默认 bridge
+	ExecUser     string `toml:"exec_user"`                // 留空 = "10000:10000"（镜像默认值）
+}
+
 // HeartbeatConfig controls periodic heartbeat for a project.
 type HeartbeatConfig struct {
 	Enabled      *bool  `toml:"enabled"`                  // default false
@@ -624,6 +665,11 @@ type ProjectConfig struct {
 	// (LD_PRELOAD, PATH, HOME, etc.) are rejected at config validation.
 	// Use this only for variables the target user cannot set in their profile.
 	RunAsEnv []string `toml:"run_as_env,omitempty"`
+	// Docker 承载基于 Docker 的按用户容器隔离设置。启用后，
+	// 每个 Bot+Platform+User 会话作用域都在自己的长期容器中运行 agent
+	// （首次使用时创建，空闲时停止，从不删除 —— 所有状态保留在 bind
+	// mount 中）。完整设计见 docs/plans/docker-user-isolation.md。
+	Docker  DockerProjectIsolationConfig `toml:"docker,omitempty"`
 	// ShowContextIndicator: nil/true = render the reply footer's first line
 	// (model · effort · token usage · context %); false = hide that line.
 	// Subordinate to ReplyFooter — the master footer toggle.
@@ -1280,6 +1326,9 @@ func (c *Config) validateInternal(permissive bool) error {
 			return err
 		}
 		if err := validateRunAsEnv(prefix, proj.RunAsEnv); err != nil {
+			return err
+		}
+		if err := validateDockerIsolation(prefix, proj.Docker, proj.Mode); err != nil {
 			return err
 		}
 		if err := validateReferenceConfig(prefix, proj.References); err != nil {

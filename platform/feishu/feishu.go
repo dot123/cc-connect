@@ -1301,6 +1301,13 @@ func (p *Platform) onCardAction(event *callback.CardActionTriggerEvent) (*callba
 	}
 	sessionKey := p.sessionKeyFromCardAction(chatID, userID, event.Event.Action.Value)
 	if !sessionKeyInChat(sessionKey, p.Name(), chatID) || !p.SessionActorAllowed(sessionKey, userID) {
+		// DIAG: capture why the card-click gate rejected (session key vs clicker)
+		// so operator-reported "only the requester can operate this card" toasts
+		// can be traced to a concrete mismatch.
+		slog.Debug("feishu: card click gate rejected",
+			"session_key", sessionKey, "clicker", userID,
+			"in_chat", sessionKeyInChat(sessionKey, p.Name(), chatID),
+			"actor_allowed", p.SessionActorAllowed(sessionKey, userID))
 		return &callback.CardActionTriggerResponse{Toast: &callback.Toast{
 			Type: "info", Content: p.localize(core.MsgCardRequesterOnly, requesterOnlyFallback),
 		}}, nil
@@ -5410,7 +5417,8 @@ func rejectNonRequester(sessionKey, clickerOpenID, toast string) *callback.CardA
 	if !ok || owner == clickerOpenID {
 		return nil
 	}
-	slog.Debug("feishu: card action by non-requester ignored", "clicker", clickerOpenID, "owner", owner)
+	slog.Debug("feishu: card action by non-requester ignored",
+		"clicker", clickerOpenID, "owner", owner, "session_key", sessionKey)
 	return &callback.CardActionTriggerResponse{
 		Toast: &callback.Toast{
 			Type:    "info",

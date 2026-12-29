@@ -316,6 +316,44 @@ level = "info" # debug, info, warn, error
 # # env block, NOT here.
 # run_as_env = ["PGSSLROOTCERT", "PGSSLMODE"]
 # =============================================================================
+# Docker user isolation (per Bot + Platform + User container)
+# =============================================================================
+#
+# [projects.docker]隔离 Docker 用户隔离。每个会话范围（Bot + Platform + User）
+# 都在独立的长驻容器内运行 Agent：首次使用时创建，空闲后停止，绝不删除 ——
+# 所有状态保存在宿主机 bind mount 中，容器被删除后也可完整重建。
+#
+# Setup (one-time):
+#   1. Build the runtime image (contains the agent CLIs + non-root `agent` user):
+#        docker build -f deploy/docker/Dockerfile -t cc-connect-runtime:local deploy/docker/
+#   2. Point isolation.image at it in config.toml.
+#
+# Rules:
+#   - 容器以非 root UID (10000:10000) 通过 `docker exec -u` 执行，容器内无 sudo。
+#   - 用户 HOME（Claude 会话、~/.claude）与 Workspace 每个用户独立挂载；
+#     Bot 级公共配置（CLAUDE.md、Skills、插件）以只读方式共享挂载。
+#     无认证目录挂载：凭据经 -e 环境变量转发（ANTHROPIC_API_KEY 等）。
+#   - 出站文件发送：引擎自动挂载 daemon API socket 到容器
+#     /tmp/cc-connect/run/api.sock（容器 /root 是镜像自己的 0700，
+#     穿不过去所以走 /tmp）+ 注入 CC_DATA_DIR。宿主机前提（部署时一次）：
+#     chmod 711 /root（容器 UID 需穿越 /root 到达 socket 路径）。
+#   - 空闲 idle_stop_mins 分钟（默认 300）后容器停止；再次发消息时原容器重启。
+#   - 与 mode = "multi-workspace" 不兼容（容器固定挂载 /workspace），配置校验会拒绝。
+#   - ⚠️ daemon 重启后 socket 换 inode，运行中容器钉旧 inode → 出站 send 持续
+#     connection refused。重启顺序必须先删容器再重启（deploy.sh 自动处理）。
+#
+# [[projects]]
+# name = "claude-docker" #目录与容器名前缀用此名
+# [projects.docker]
+# enabled = true
+# image = "cc-connect-runtime:local"
+# # data_root = "~/cc-connect-docker"   # empty = <cc_data_dir>/docker
+# idle_stop_mins = 300
+# memory = "1g"                          # empty = host default
+# cpus = "0.5"                           # empty = host default
+# network = "cc-net-claude"              # empty = default bridge
+# exec_user = "10000:10000"              # empty = image default
+# =============================================================================
 # Streaming Preview / 流式预览
 # =============================================================================
 # Real-time message preview: shows agent output as it streams, updating the

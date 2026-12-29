@@ -489,6 +489,19 @@ type Engine struct {
 	coord                   *runtimeCoord
 	coordUnreg              func()
 
+	// Docker 按范围容器隔离（按项目可选启用）。dockerMu 保护 dockerCfg/dockerRT
+	// 的发布；runtime 本身内部并发安全。
+	dockerMu      sync.Mutex
+	dockerCfg     DockerConfig
+	dockerRT      *ContainerRuntime
+	dockerDataDir string // engine data dir, for /cc-connect-data mounts
+
+	// dockerWorkspaces 记录 sessionKey -> docker 作用域的宿主机工作区路径，
+	// 使回复页脚显示真实的工作目录，而不是配置的 work_dir —— docker 模式
+	// 不把 work_dir 用作 cwd。
+	dockerWorkspaceMu sync.Mutex
+	dockerWorkspaces  map[string]string
+
 	// Auto-compress settings
 	autoCompressEnabled        bool
 	autoCompressMaxTokens      int
@@ -1128,6 +1141,7 @@ func NewEngine(name string, ag Agent, platforms []Platform, sessionStorePath str
 		maxQueuedMessages:          defaultMaxQueuedMessages,
 		showContextIndicator:       true,
 		showWorkdirIndicator:       true,
+		dockerWorkspaces:           make(map[string]string),
 		shell:                      defaultShell(),
 		shellFlag:                  defaultShellFlag(),
 		pendingRestartTimeout:      defaultPendingRestartTimeout,
@@ -1151,6 +1165,234 @@ func NewEngine(name string, ag Agent, platforms []Platform, sessionStorePath str
 	}
 
 	return e
+}
+
+// EnableDockerIsolation 为该引擎武装按范围的 Docker 容器隔离。
+// 在配置校验后由 cmd/cc-connect 调用；runtime 本身在首次使用时惰性构建。
+func (e *Engine) EnableDockerIsolation(cfg DockerConfig, ccDataDir string) error {
+	e.dockerMu.Lock()
+	defer e.dockerMu.Unlock()
+	if e.dockerRT != nil {
+		return fmt.Errorf("docker isolation already enabled for engine %q", e.name)
+	}
+	if !cfg.Enabled {
+		return nil
+	}
+	if cfg.Image == "" {
+		return fmt.Errorf("docker isolation requires an image (docker.isolation.image in config)")
+	}
+	// DataRoot 默认化与 runtime 一致（NewContainerRuntime 内部对 cfg 的副本
+	// 默认化；这里持有的是原始 cfg —— 不先默认化，bot 目录会拼成相对路径）。
+	// 必须在 e.dockerCfg = cfg 之前 —— 预载与实时刷新都读 dockerCfg.DataRoot。
+	if cfg.DataRoot == "" {
+		cfg.DataRoot = filepath.Join(ccDataDir, "docker")
+	}
+	e.dockerCfg = cfg
+	e.dockerDataDir = ccDataDir
+	e.dockerRT = NewContainerRuntime(cfg, ccDataDir, nil)
+	// 启动期 purge：本次启动之前创建的容器，它的 socket 文件 bind mount 钉在
+	// 旧 inode 上（daemon 重启会重建 socket）→ send 全拒。容器一次性、状态全在
+	// bind mount，直接清空，下一条消息经 EnsureRunning 重建。
+	e.dockerRT.PurgeStaleContainers(context.Background(), e.name)
+	// bot 级技能在启动期预载进技能注册表：web 后台 /skills 列举与会话活跃度
+	// 无关地可见（会话级刷新只覆盖活跃会话）。与 SkillDirs() 的会话级发现
+	// 同一目录布局（bots/<bot>/claude 的 skills/ 与 plugins/）。
+	if cfg.Name != "" {
+		botConfig := filepath.Join(cfg.DataRoot, "bots", sanitizePathSegment(cfg.Name), "claude")
+		botDirs := []string{filepath.Join(botConfig, "skills")}
+		botDirs = append(botDirs, findPluginSkillDirs(filepath.Join(botConfig, "plugins"))...)
+		// agent 侧下发（SkillDirs() 无条件带上）——web 后台 /skills 列举走
+		// agent.SkillDirs() 的 fresh registry，不读 e.skills 预载。
+		e.skills.SetDirs(append(e.skills.Dirs(), botDirs...))
+		if setter, ok := e.agent.(interface{ SetBotSkillDirs([]string) }); ok {
+			setter.SetBotSkillDirs(botDirs)
+		}
+	}
+	// agent-prompts 子目录被容器内的 claude 以 NON-ROOT uid 经只读 bind
+	// mount 读取。运维数据目录通常是 0700（root 的 ~/.cc-connect），这会使
+	// bind mount 在容器内不可读（遍历时 EACCES）。仅把该子目录放宽到 0755 ——
+	// 它只存放公开的 prompt 配置，不含机密。
+	if err := os.Chmod(filepath.Join(ccDataDir, "agent-prompts"), 0o755); err != nil {
+		slog.Warn("docker isolation: could not widen agent-prompts dir; prompt files may be unreadable in container",
+			"dir", filepath.Join(ccDataDir, "agent-prompts"), "err", err)
+	}
+	slog.Info("docker isolation enabled", "project", e.name, "image", cfg.Image)
+	return nil
+}
+
+// dockerRuntime 返回容器 runtime，隔离关闭时为 nil。
+func (e *Engine) dockerRuntime() *ContainerRuntime {
+	e.dockerMu.Lock()
+	defer e.dockerMu.Unlock()
+	return e.dockerRT
+}
+
+// prepareDockerScope 确保该会话作用域的容器正在运行并为其配置 agent 的 spawn
+// spec。在 e.interactiveMu 下运行（调用方持有该锁），它跨用户序列化会话 spawn，
+// 因此向每个 agent 交接 spec 无竞态。
+//
+// 只有真正的用户消息经 getOrCreateInteractiveState* 到达这里，这保持了设计文档
+// 的活动语义（agent 输出/心跳从不刷新空闲计时器）。
+func (e *Engine) prepareDockerScope(sessionKey string, agent Agent) error {
+	rt := e.dockerRuntime()
+	if rt == nil {
+		// 隔离关闭：确保先前配置留下的陈旧 spec 不会残留在复用的 agent 实例上。
+		if s, ok := agent.(DockerScopeSetter); ok {
+			s.SetDockerScope(DockerSpawnSpec{})
+		}
+		return nil
+	}
+	scope, ok := ScopeFromSessionKey(e.name, sessionKey)
+	if !ok {
+		// 无法归属的 key 绝不能静默削弱隔离：
+		// 宁可让本回合失败，也不无隔离运行。
+		return fmt.Errorf("docker: session key %q not attributable to platform+chat+user", sessionKey)
+	}
+	name, err := rt.EnsureRunning(e.ctx, scope)
+	if err != nil {
+		// FAIL CLOSED：隔离已配置，因此损坏的容器绝不能静默回退到无隔离的
+		// 宿主机执行 —— 那会把整个宿主机文件系统（所有租户）交给 agent。
+		// 以失败会话启动的方式呈现错误；用户得到明确回复，任何跨租户数据
+		// 都永远不会暴露。
+		return fmt.Errorf("docker: container ensure failed: %w", err)
+	}
+	if s, ok := agent.(DockerScopeSetter); ok {
+		s.SetDockerScope(e.dockerSpawnSpecFor(rt, scope, name))
+		// HostPaths 返回 (home, workspace, botConfig) —— 取第二个值
+		// （workspace）；第一个是 home 目录。
+		if _, ws, _ := scope.HostPaths(rt.cfg.DataRoot, rt.cfg.Name); ws != "" {
+			e.dockerWorkspaceMu.Lock()
+			e.dockerWorkspaces[sessionKey] = ws
+			e.dockerWorkspaceMu.Unlock()
+		}
+		// bot 级 claude/skills 与 plugins/ 进技能注册表（agent.SkillDirs()
+		// 现读取本作用域 dockerScope；注册表在引擎构建时快照，不刷新则
+		// /skills 列举看不到 bot 目录）。
+		if sp, ok := agent.(SkillProvider); ok {
+			e.skills.SetDirs(sp.SkillDirs())
+		}
+		return nil
+	}
+	// 配置了隔离但 agent 无法 exec 进容器：
+	// 与 ensure 失败一样 fail closed —— 不做静默的无隔离回退。
+	return fmt.Errorf("docker: agent %q does not implement DockerScopeSetter", agent.Name())
+}
+
+// effectiveWorkDir 返回会话要显示的工作目录：隔离开启时为 docker 作用域
+// 的 workspace（docker 模式下配置的 work_dir 不是 cwd），否则为配置的
+// workspaceDir。
+func (e *Engine) effectiveWorkDir(sessionKey, configured string) string {
+	if ws := e.dockerWorkspace(sessionKey); ws != "" {
+		return ws
+	}
+	return configured
+}
+
+// dockerWorkspace 返回该会话记录的 docker 工作区，隔离关闭/未知时为 ""。
+func (e *Engine) dockerWorkspace(sessionKey string) string {
+	e.dockerWorkspaceMu.Lock()
+	defer e.dockerWorkspaceMu.Unlock()
+	return e.dockerWorkspaces[sessionKey]
+}
+
+// recordOutboundChatFiles 把出站（机器人→用户）发送的文件镜像进 chats/ JSONL：
+// 发送成功后调用（与入站同一文件布局）。仅当该会话的 docker workspace 已知
+// （隔离开启且已激活）时写入 —— 会话级 chatLogger 已由 attachDockerChatLog
+// 安装，这里直接构造 entry 走同一写器，绕开 transcript（发送不污染会话历史）。
+// 尽力而为：写失败只记日志。
+func (e *Engine) recordOutboundChatFiles(sessionKey, message string, files []FileAttachment) {
+	if e.dockerWorkspace(sessionKey) == "" {
+		return
+	}
+	chatName := dockerChatDirName(sessionKey)
+	if chatName == "" {
+		return
+	}
+	chatsDir := filepath.Join(filepath.Dir(e.dockerWorkspace(sessionKey)), "chats")
+	var atts []string
+	for _, f := range files {
+		if f.FileName != "" {
+			atts = append(atts, f.FileName)
+		}
+	}
+	if len(atts) == 0 && strings.TrimSpace(message) == "" {
+		return
+	}
+	appendChatLogLine(chatsDir, chatName, HistoryEntry{
+		Role:        "assistant",
+		Content:     message,
+		Timestamp:   time.Now(),
+		Attachments: atts,
+	})
+}
+
+// attachDockerChatLog 在 docker 隔离开启时为会话安装 chats/ 镜像 logger：
+// 每条历史记录追加进 <user>/chats/<chatName>/<YYYY-MM-DD>.jsonl（chats 是
+// workspace 同级的用户目录）。隔离开关时跳过 —— 普通部署的历史只留在
+// 会话快照里，不落 chats/。
+func (e *Engine) attachDockerChatLog(sessionKey string, session *Session) {
+	rt := e.dockerRuntime()
+	if rt == nil || session == nil {
+		return
+	}
+	ws := e.dockerWorkspace(sessionKey)
+	if ws == "" {
+		return // docker 未启用该作用域的 workspace（如启动早期消息）
+	}
+	chatName := dockerChatDirName(sessionKey)
+	if chatName == "" {
+		return
+	}
+	chatsDir := filepath.Join(filepath.Dir(ws), "chats")
+	session.SetChatLogger(func(entry HistoryEntry) {
+		appendChatLogLine(chatsDir, chatName, entry)
+	})
+}
+
+// dockerSpawnSpecFor 构造 exec spec，包括该作用域 bind mount 的
+// host→container 路径翻译。
+func (e *Engine) dockerSpawnSpecFor(rt *ContainerRuntime, scope DockerScope, container string) DockerSpawnSpec {
+	home, workspace, botConfig := scope.HostPaths(rt.cfg.DataRoot, rt.cfg.Name)
+	ccDataDir := e.dockerDataDir
+	// 读取 bot 级 CLAUDE.md（宿主机侧），使其身份/可达性规则被追加进系统
+	// 提示并真正到达容器内的 agent。
+	botPrompt := ""
+	if data, err := os.ReadFile(filepath.Join(botConfig, "CLAUDE.md")); err == nil {
+		botPrompt = string(data)
+	}
+	spec := DockerSpawnSpec{
+		Container:        container,
+		ExecUser:         rt.cfg.ExecUser,
+		WorkDir:          "/workspace",
+		WorkspaceHostDir: workspace,
+		BotSystemPrompt:  botPrompt,
+	}
+	if ccDataDir != "" {
+		promptsHost := filepath.Join(ccDataDir, "agent-prompts")
+		spec.MapPath = func(host string) string {
+			switch {
+			case strings.HasPrefix(host, promptsHost+string(filepath.Separator)):
+				return "/cc-connect-data/agent-prompts" + host[len(promptsHost):]
+			case strings.HasPrefix(host, home+string(filepath.Separator)):
+				return "/home/agent" + host[len(home):]
+			case strings.HasPrefix(host, workspace+string(filepath.Separator)):
+				return "/workspace" + host[len(workspace):]
+			case host == workspace:
+				return "/workspace"
+			case strings.HasPrefix(host, botConfig+string(filepath.Separator)):
+				return "/bot/claude" + host[len(botConfig):]
+			}
+			return host
+		}
+		spec.BotConfigDir = spec.MapPath(botConfig)
+	}
+	// docker exec 不继承客户端环境：放行引擎按会话注入的运行时变量 +
+	// cc-connect 自身的标记。
+	spec.EnvAllowlist = []string{
+		"CC_PROJECT", "CC_SESSION_KEY", "CC_DATA_DIR", "PATH",
+		"CC_CONNECT_PERMISSION_HOOK_SKIP",
+	}
+	return spec
 }
 
 // DefaultWorkspaceIdleTimeout is the default time a workspace can be idle
@@ -2975,6 +3217,18 @@ func (e *Engine) Start() error {
 	if isolationEnabled && rc != nil {
 		rc.startupReap(e.ctx)
 	}
+	// Docker 容器 reaper：停止（永不删除）空闲的按范围容器。
+	if rt := e.dockerRuntime(); rt != nil {
+		rt.SetBusyChecker(func(project, sessionKey string) bool {
+			e.interactiveMu.Lock()
+			st, live := e.interactiveStates[sessionKey]
+			e.interactiveMu.Unlock()
+			// 条目存在不等于会话存活：轮次结束后 state 条目会残留（resume/workspace
+			// 跟踪要用），按条目存在判 busy 会让 docker 容器永不 idle-stop。查进程真实存活。
+			return live && st.agentSession != nil && st.agentSession.Alive()
+		})
+		rt.StartReaper(e.ctx)
+	}
 	for _, p := range platforms {
 		if strict, ok := p.(StrictInboundAdmissionPlatform); ok && strict.RequiresStrictInboundAdmission() {
 			if e.admissions == nil {
@@ -3100,6 +3354,10 @@ func (e *Engine) Stop() error {
 	e.cancel()
 	if admissions != nil {
 		admissions.close()
+	}
+	// Docker：停止（永不删除）本引擎拥有的每个按范围容器。
+	if rt := e.dockerRuntime(); rt != nil {
+		rt.StopAll(e.ctx)
 	}
 	e.taskStatuses.Close()
 	e.replayClaims.Close()
@@ -5654,13 +5912,32 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	// agent.Send; SaveAsync serializes the snapshot-and-rename under the
 	// manager's save lock, so a background write can never land after (and
 	// revert) a newer snapshot.
-	session.AddHistoryWithMsgID("user", msg.Content, msg.MessageID)
+	// 交换的文件身份进聊天镜像：入站（用户→机器人）——附件名在
+	// msg.Files/Images/Audio 上（各平台自行落盘，宿主统一路径不在 core 层）。
+	var inboundAtts []string
+	for _, f := range msg.Files {
+		inboundAtts = append(inboundAtts, f.FileName)
+	}
+	for _, img := range msg.Images {
+		inboundAtts = append(inboundAtts, "image:"+img.FileName)
+	}
+	if msg.Audio != nil && msg.Audio.MimeType != "" {
+		inboundAtts = append(inboundAtts, "audio:"+msg.Audio.MimeType)
+	}
+	session.AddHistoryWithMsgIDAndAttachments("user", msg.Content, msg.MessageID, inboundAtts)
 	sessions.SaveAsync()
 
-	// Set workspaceDir on the state for idle reaper identification
+	// 在 state 上设置 workspaceDir 供空闲 reaper 识别。docker 模式下
+	// 配置的 work_dir 不是 cwd；优先使用作用域的真实工作区，使回复页脚
+	// 保持真实。
 	if workspaceDir != "" {
 		state.mu.Lock()
 		state.workspaceDir = workspaceDir
+		state.mu.Unlock()
+	}
+	if ws := e.dockerWorkspace(interactiveKey); ws != "" {
+		state.mu.Lock()
+		state.workspaceDir = ws
 		state.mu.Unlock()
 	}
 
@@ -5674,7 +5951,13 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	state.platform = p
 	state.replyCtx = msg.ReplyCtx
 	state.currentMessageID = msg.MessageID
-	state.setTurnActorLocked(msg.UserID)
+	// cron/timer/heartbeat 派发的合成用户不是真实点击者——actor 取会话 key 的
+	// 真实用户段（创建者），否则 job 回合里的权限卡片只有创建者能答却被拒。
+	if engineSyntheticUser(msg.UserID) {
+		state.setTurnActorLocked(sessionKeyUserSegment(msg.SessionKey))
+	} else {
+		state.setTurnActorLocked(msg.UserID)
+	}
 	state.currentTaskSessionKey = msg.SessionKey
 	state.currentTurnUserMessageTimeMs = msg.UserMessageTimeMs
 	state.goalContinuations = 0
@@ -5753,7 +6036,11 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	sendStart := time.Now()
 	state.mu.Lock()
 	state.currentMessageID = msg.MessageID
-	state.setTurnActorLocked(msg.UserID)
+	if engineSyntheticUser(msg.UserID) {
+		state.setTurnActorLocked(sessionKeyUserSegment(msg.SessionKey))
+	} else {
+		state.setTurnActorLocked(msg.UserID)
+	}
 	state.fromVoice = msg.FromVoice
 	state.silentEmpty = msg.SilentEmpty
 	state.sideText = ""
@@ -6281,6 +6568,37 @@ func (e *Engine) getOrCreateInteractiveStateWithResumePolicy(sessionKey string, 
 	isResume := startSessionID != ""
 	startAt := time.Now()
 	startedWith := startSessionID // the ID the harness that runs was started on
+	// Docker 容器隔离：确保该会话作用域的容器正在运行，并在 agent spawn
+	// 前把 exec spec 交给它。在 interactiveMu 下运行（本函数顶部起一直
+	// 持有），因此向共享 agent 实例交接 spec 无竞态。ensure 失败会让本回合
+	// 失败（fail-closed）—— 绝不回退到无隔离的宿主机执行。
+	if err := e.prepareDockerScope(sessionKey, agent); err != nil {
+		unlockModel()
+		slog.Error("docker: isolation unavailable, refusing to run unisolated", "session_key", sessionKey, "error", err)
+		e.hooks.Emit(HookEvent{
+			Event:      HookEventError,
+			SessionKey: sessionKey,
+			Platform:   p.Name(),
+			Error:      err.Error(),
+		})
+		newState := &interactiveState{platform: p, replyCtx: replyCtx, agent: agent, startErr: err, eventsNeedResync: true, busySession: session}
+		adoptPendingFromPlaceholder(adoptionSource, newState)
+		state = newState
+		e.interactiveStates[sessionKey] = state
+		return state
+	}
+	// Docker 模式：配置的 work_dir 不是 cwd（容器里是 /workspace）。
+	// 把作用域的真实工作区盖到 state 上，使回复页脚显示真实的工作目录。
+	if ws := e.dockerWorkspace(sessionKey); ws != "" {
+		state.mu.Lock()
+		state.workspaceDir = ws
+		state.mu.Unlock()
+		// 在此（dockerWorkspaces 已记录之后）挂上 chats/ 镜像 logger：
+		// 每条历史记录追加进 <user>/chats/<chat>/<日期>.jsonl。放在
+		// prepareDockerScope 之后 —— 早于此调用时 workspace 尚未记录，
+		// logger 会静默跳过。
+		e.attachDockerChatLog(sessionKey, session)
+	}
 	agentSession, err := startAgentSessionWithModel(sessionCtx, agent, startSessionID, sessionModel, sessionEffort)
 	startElapsed := time.Since(startAt)
 	if err != nil {
@@ -12169,7 +12487,7 @@ func (e *Engine) buildReplyFooter(agent Agent, session AgentSession, workspaceDi
 		}
 	}
 	if e.showWorkdirIndicator {
-		if dir := replyFooterWorkDir(session, agent, workspaceDir); dir != "" {
+		if dir := replyFooterWorkDir(session, agent, e.dockerDisplayWorkDir(workspaceDir)); dir != "" {
 			parts = append(parts, dir)
 		}
 	}
@@ -12228,7 +12546,7 @@ func (e *Engine) composeRichStatusFooter(streaming bool, turnStart time.Time, ag
 
 	// Line 3: workdir
 	if e.showWorkdirIndicator {
-		if dir := replyFooterWorkDir(session, agent, workspaceDir); dir != "" {
+		if dir := replyFooterWorkDir(session, agent, e.dockerDisplayWorkDir(workspaceDir)); dir != "" {
 			lines = append(lines, dir)
 		}
 	}
@@ -12520,6 +12838,25 @@ func replyFooterContextText(usage *ContextUsage, i18n *I18n) string {
 	return i18n.Tf(MsgReplyFooterRemaining, left)
 }
 
+// dockerDisplayWorkDir 返回页脚显示的工作目录。docker 隔离模式下宿主机工作区
+// 路径（<dataRoot>/bots/<bot>/users/<userID>/workspace）太长，飞书卡片放不下
+// 会截断成无意义尾部；显示 <userID>/workspace 保留运维辨识度。
+// 隔离关闭时原样返回（走 compactReplyFooterPath 的 home/~ 压缩）。
+func (e *Engine) dockerDisplayWorkDir(workspaceDir string) string {
+	if e.dockerRuntime() == nil {
+		return workspaceDir
+	}
+	dir := strings.TrimSpace(workspaceDir)
+	if dir == "" {
+		return ""
+	}
+	base := filepath.Base(filepath.Dir(dir))
+	if base == "" {
+		return dir
+	}
+	return base + "/workspace"
+}
+
 func replyFooterWorkDir(session AgentSession, agent Agent, workspaceDir string) string {
 	dir := strings.TrimSpace(workspaceDir)
 	if dir == "" {
@@ -12648,7 +12985,7 @@ func (e *Engine) buildClaudeStatusLineFooter(agent Agent, session AgentSession, 
 
 	var line2 string
 	if e.showWorkdirIndicator {
-		line2 = replyFooterWorkDir(session, agent, workspaceDir)
+		line2 = replyFooterWorkDir(session, agent, e.dockerDisplayWorkDir(workspaceDir))
 	}
 
 	switch {
@@ -15810,15 +16147,15 @@ func (e *Engine) cmdStop(p Platform, msg *Message) {
 				return
 			}
 		}
-			if sideStopped {
-				e.reply(p, msg.ReplyCtx, e.i18n.T(MsgExecutionStopped))
+		if sideStopped {
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgExecutionStopped))
+			return
+		}
+		if platform, chatID, err := parseSessionKeyParts(msg.SessionKey); err == nil {
+			if n := e.stopRelayTurns(platform, chatID); n > 0 {
+				e.reply(p, msg.ReplyCtx, e.i18n.T(MsgRelayExecutionStopped))
 				return
 			}
-			if platform, chatID, err := parseSessionKeyParts(msg.SessionKey); err == nil {
-				if n := e.stopRelayTurns(platform, chatID); n > 0 {
-					e.reply(p, msg.ReplyCtx, e.i18n.T(MsgRelayExecutionStopped))
-					return
-				}
 		}
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgNoExecution))
 		return
@@ -17324,6 +17661,8 @@ func (e *Engine) SendToSessionWithOptions(sessionKey, message string, images []I
 			return err
 		}
 	}
+	// 出站文件镜像进 chats/ JSONL（与入站同一布局；不污染会话历史）。
+	e.recordOutboundChatFiles(sessionKey, message, files)
 	return nil
 }
 
@@ -17341,7 +17680,6 @@ func (e *Engine) SendToSessionInWorkDir(sessionKey, message string, images []Ima
 	if (len(images) > 0 || len(files) > 0) && !e.attachmentSendEnabled {
 		return ErrAttachmentSendDisabled
 	}
-
 	target, err := e.resolveSendTarget(sessionKey, len(images) > 0 || len(files) > 0)
 	if err != nil {
 		return err

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/chenhg5/cc-connect/core"
 )
 
 func TestSkillDirs_UsesClaudeConfigDirAndProjectParents(t *testing.T) {
@@ -143,5 +145,46 @@ func TestSkillDirs_FollowsClaudePluginSymlink(t *testing.T) {
 	}
 	if !got[pluginSkillsDir] {
 		t.Fatalf("SkillDirs() missing plugin root through symlink %q, dirs=%v", pluginSkillsDir, a.SkillDirs())
+	}
+}
+
+// TestSkillDirs_DockerBotConfig verifies docker isolation loads the bot-level
+// <bot>/claude skills/ and plugins/ alongside the user-level dirs. A zero
+// dockerScope must not add them (non-docker deployments unchanged).
+func TestSkillDirs_DockerBotConfig(t *testing.T) {
+	tmp := t.TempDir()
+	botCfg := filepath.Join(tmp, "bots", "mybot", "claude")
+	pluginSkills := filepath.Join(botCfg, "plugins", "acme", "skills")
+	botSkills := filepath.Join(botCfg, "skills")
+	for _, dir := range []string{botSkills, pluginSkills} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+
+	a := &Agent{workDir: t.TempDir()}
+
+	// no docker scope: bot dirs must not appear
+	got := a.SkillDirs()
+	for _, d := range []string{botSkills, pluginSkills} {
+		for _, g := range got {
+			if g == d {
+				t.Fatalf("non-docker SkillDirs() must not include bot dir %q", d)
+			}
+		}
+	}
+
+	// docker scope with BotConfigDir: both layers load
+	a.dockerScope = core.DockerSpawnSpec{Container: "cc-x", BotConfigDir: botCfg}
+	got = a.SkillDirs()
+	found := map[string]bool{}
+	for _, d := range got {
+		found[d] = true
+	}
+	if !found[botSkills] {
+		t.Errorf("docker SkillDirs() missing bot skills dir %q\ngot=%v", botSkills, got)
+	}
+	if !found[pluginSkills] {
+		t.Errorf("docker SkillDirs() missing bot plugin skills dir %q\ngot=%v", pluginSkills, got)
 	}
 }

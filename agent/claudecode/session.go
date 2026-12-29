@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -28,8 +29,15 @@ import (
 // In "auto" mode, permission requests are auto-approved internally
 // (avoiding --dangerously-skip-permissions which fails under root).
 type claudeSession struct {
-	quotaReset       int64 // read-loop only; consumed by a terminal result
-	quotaCredits     bool
+	quotaReset   int64 // read-loop only; consumed by a terminal result
+	quotaCredits bool
+	// dockerSpawn 是 per-session 的 docker exec spec（spawn 时设置；
+	// 零值 = 宿主机 spawn）。驱动 Send 中的附件 staging + 路径翻译。
+	dockerSpec core.DockerSpawnSpec
+	// logFile 是 per-session 的容器日志句柄（仅 docker 隔离）：
+	// 容器内 claude 进程的 stderr 会刷新到这里供运维调试。nil = 无日志
+	// （宿主机 spawn 模式）。
+	logFile          *os.File
 	cmd              *exec.Cmd
 	stdin            io.WriteCloser
 	stdinMu          sync.Mutex
@@ -382,7 +390,17 @@ func newClaudeSession(ctx context.Context, workDir, cliBin string, cliExtraArgs 
 	// localized cc-connect system prompt. When empty (legacy callers),
 	// AgentSystemPromptForLang returns the English default — same bytes as
 	// the pre-PR buildAppendSystemPrompt(core.AgentSystemPrompt(), ...) call.
-	if appended := buildAppendSystemPrompt(core.AgentSystemPromptForLang(lang), platformPrompt, appendSystemPrompt); appended != "" {
+	// Docker bot 级 CLAUDE.md 作为额外的 appender 一并带上，使它经合并后的
+	// prompt 文件到达容器内的 agent。
+	extraAppend := appendSystemPrompt
+	if spec := spawnOpts.Docker; spec.Container != "" && spec.BotSystemPrompt != "" {
+		if extraAppend != "" {
+			extraAppend += "\n\n" + spec.BotSystemPrompt
+		} else {
+			extraAppend = spec.BotSystemPrompt
+		}
+	}
+	if appended := buildAppendSystemPrompt(core.AgentSystemPromptForLang(lang), platformPrompt, extraAppend); appended != "" {
 		if platformPrompt == "" && appendSystemPrompt == "" {
 			path, err := ensureSharedSystemPromptFile(ccDataDir, appended)
 			if err != nil {
@@ -399,7 +417,14 @@ func newClaudeSession(ctx context.Context, workDir, cliBin string, cliExtraArgs 
 			}
 			promptFilePath = path
 		}
-		innerArgs = append(innerArgs, "--append-system-prompt-file", promptFilePath)
+		// Docker exec：claude 在容器内运行，因此 prompt 文件路径必须是它
+		// 在容器内的挂载对应路径。宿主机路径仍保留在 promptFilePath 里
+		// 供下方 Close() 清理使用。
+		argvPromptPath := promptFilePath
+		if spawnOpts.Docker.Container != "" && spawnOpts.Docker.MapPath != nil {
+			argvPromptPath = spawnOpts.Docker.MapPath(promptFilePath)
+		}
+		innerArgs = append(innerArgs, "--append-system-prompt-file", argvPromptPath)
 	}
 
 	if effort != "" {
@@ -417,11 +442,12 @@ func newClaudeSession(ctx context.Context, workDir, cliBin string, cliExtraArgs 
 
 	slog.Debug("claudeSession: starting", "innerArgs", core.RedactArgs(innerArgs), "outerArgs", core.RedactArgs(outerArgs), "dir", workDir, "mode", mode, "run_as_user", spawnOpts.RunAsUser)
 
-	// Per-spawn defense in depth: if run_as_user is set, re-run the cheap
-	// preflight (sudo still works + target still can't escalate) right
-	// before we build the command. This catches sudoers being edited
-	// between startup preflight and now.
-	if spawnOpts.IsolationMode() {
+	// 每次 spawn 的纵深防御：在 sudo 隔离下，重跑一次廉价预检（sudo 仍可用 +
+	// 目标用户仍无法提权），就在构建命令之前。这能捕获启动预检到此刻之间
+	// sudoers 被改动的情况。Docker 隔离刻意不在此覆盖 —— 引擎的 prepareDockerScope
+	// （容器 ensure/启动）本身就是几秒前在相同消息路径上运行过的预检，而且
+	// VerifyRunAsUserCheap 检查的是 sudo 边界，docker 模式下不存在该边界。
+	if spawnOpts.RunAsUser != "" {
 		verifyCtx, verifyCancel := context.WithTimeout(sessionCtx, 10*time.Second)
 		err := core.VerifyRunAsUserCheap(verifyCtx, core.ExecSudoRunner{}, spawnOpts.RunAsUser)
 		verifyCancel()
@@ -452,7 +478,13 @@ func newClaudeSession(ctx context.Context, workDir, cliBin string, cliExtraArgs 
 	// target user's HOME), so the workspace must be re-applied inside the
 	// spawn. WorkDir tells BuildSpawnCommand to wrap the command with a chdir;
 	// the path itself is passed through RunAsChdirEnv below.
-	spawnOpts.WorkDir = workDir
+	if spawnOpts.Docker.Container != "" {
+		// Docker 隔离：容器内工作目录（per-user workspace 挂载），
+		// 而不是宿主机侧的 work_dir。
+		spawnOpts.WorkDir = spawnOpts.Docker.WorkDir
+	} else {
+		spawnOpts.WorkDir = workDir
+	}
 	cmd := core.BuildSpawnCommand(sessionCtx, spawnOpts, cliBin, allArgs...)
 	cmd.Dir = workDir
 	// Put the child into its own process group so Close() can terminate the
@@ -466,6 +498,41 @@ func newClaudeSession(ctx context.Context, workDir, cliBin string, cliExtraArgs 
 	env := filterEnv(os.Environ(), "CLAUDECODE")
 	if len(extraEnv) > 0 {
 		env = core.MergeEnv(env, extraEnv)
+		// Docker exec 不继承客户端环境，因此 agent 自身的运行时变量（provider
+		// 凭据、router 端点……）需要加入白名单才能在 FilterEnvForSpawn ->
+		// ApplyDockerExecEnv 中存活。仅 docker 模式：legacy/sudo 模式下
+		// FilterEnvForSpawn 要么原样放行环境，要么由运维经 run_as_env /
+		// 目标用户 profile 处理机密。
+		if spawnOpts.Docker.Container != "" {
+			for _, e := range extraEnv {
+				key, _, ok := strings.Cut(e, "=")
+				if ok && key != "" {
+					spawnOpts.EnvAllowlist = appendEnvAllowlistOnce(spawnOpts.EnvAllowlist, key)
+				}
+			}
+		}
+	}
+	// 核心会话变量（CC_DATA_DIR 用于 daemon API socket 路径，
+	// CC_PROJECT 用于 CLI 身份）位于 sessionEnv 而不是 extraEnv ——
+	// docker exec 环境只来自 os.Environ() + extraEnv，没有它就永远无法
+	// 跨界，cc-connect send 也解析不了 API socket。对 docker 模式无条件
+	// 注入（在上方 extraEnv 块之外，使不带 extraEnv 的纯文本消息也能拿到
+	// 这些变量）。
+	if spawnOpts.Docker.Container != "" && ccDataDir != "" {
+		// /tmp 下的 socket 挂载点（容器 UID 可遍历；Core runtime 把宿主机
+		// socket 固定挂到 /tmp/cc-connect —— 容器 /root 是镜像自身的 0700
+		// 且挡住宿主机 bind mount；/tmp 可被 agent UID 遍历）。挂载目标在
+		// 各自容器的 mount namespace 内，互不冲突。与 container_runtime.go
+		// 的挂载点对齐（固定路径，两处必须同步）。
+		// CC_DATA_DIR 在此派生；CC_PROJECT 随 sessionEnv（引擎注入实例
+		// 项目名）携带，只需白名单放行即可在 FilterEnvForSpawn 中存活 ——
+		// 从宿主机环境重新注入会装上错误的 project（daemon 进程自己的，
+		// 例如 claude-feishu）。
+		spawnOpts.EnvAllowlist = appendEnvAllowlistOnce(spawnOpts.EnvAllowlist, "CC_DATA_DIR")
+		spawnOpts.EnvAllowlist = appendEnvAllowlistOnce(spawnOpts.EnvAllowlist, "CC_PROJECT")
+		env = core.MergeEnv(env, []string{
+			"CC_DATA_DIR=/tmp/cc-connect",
+		})
 	}
 	// Signal to PermissionRequest hooks that they are running inside
 	// cc-connect. Hooks can check this env var to skip LLM calls on
@@ -488,6 +555,11 @@ func newClaudeSession(ctx context.Context, workDir, cliBin string, cliExtraArgs 
 	// the single source of truth.
 	env = core.FilterEnvForSpawn(env, spawnOpts)
 	cmd.Env = env
+	// docker exec 不继承客户端进程环境：把过滤后的环境以 -e 参数
+	// 显式带到上方构建的命令上。
+	if spawnOpts.Docker.Container != "" {
+		core.ApplyDockerExecEnv(cmd, env, spawnOpts)
+	}
 
 	var providerEnvSnapshot []string
 	for _, e := range env {
@@ -544,6 +616,32 @@ func newClaudeSession(ctx context.Context, workDir, cliBin string, cliExtraArgs 
 	// 但**进程状态是准的**。这正是要的取舍：宁可少一段日志，不要一个杀不死的会话。
 	cmd.WaitDelay = 3 * time.Second
 
+	// Docker 隔离：把本会话容器的 stderr 持久化到
+	// <user>/logs/session-<sid>.log 供运维调试（启动标记 + 进程退出时
+	// stderr 刷新）。stdout 就是 stream-json 协议本身 —— 其内容已活在
+	// chat 记录 + claude transcript 里，因此只有 stderr 需要原始日志。
+	var logFile *os.File
+	if spec := spawnOpts.Docker; spec.Container != "" && spec.WorkspaceHostDir != "" {
+		logDir := filepath.Join(filepath.Dir(spec.WorkspaceHostDir), "logs")
+		if err := os.MkdirAll(logDir, 0o755); err == nil {
+			// 会话 ID 只有在 claude 的 init 事件之后才知道（引擎经
+			// noteAgentSessionID 分配）；spawn 时它总是为空，因此按时间戳
+			// 命名日志，而不是写一个假的 "new" 名字。唯一、人类可排序、
+			// 且便于调试。
+			// 每天一个日志文件：session-YYYYMMDD.log。同一天多个会话把
+			// 启动标记追加进同一文件；保留简单（删除旧分天的文件），
+			// 运维每天读一个文件。
+			day := time.Now().UTC().Format("20060102")
+			f, err := os.OpenFile(filepath.Join(logDir, "session-"+day+".log"),
+				os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+			if err == nil {
+				logFile = f
+				_, _ = f.WriteString(fmt.Sprintf("=== container log started %s (docker exec %s) ===\n",
+					time.Now().UTC().Format(time.RFC3339), spec.Container))
+			}
+		}
+	}
+
 	if err := cmd.Start(); err != nil {
 		if promptFilePath != "" && !promptFileIsShared {
 			_ = os.Remove(promptFilePath)
@@ -566,6 +664,8 @@ func newClaudeSession(ctx context.Context, workDir, cliBin string, cliExtraArgs 
 		stdin:                stdin,
 		events:               make(chan core.Event, 64),
 		workDir:              workDir,
+		dockerSpec:           spawnOpts.Docker,
+		logFile:              logFile,
 		ctx:                  sessionCtx,
 		cancel:               cancel,
 		done:                 make(chan struct{}),
@@ -655,6 +755,13 @@ func (cs *claudeSession) finishReadLoop(waitErrCh <-chan error, stderrBuf *bytes
 				// on every termination path. Callers (engine event loop) rely on
 				// these closures to observe session end.
 			}
+		}
+	}
+	// 把累积的容器 stderr 刷新进会话日志（docker 隔离），在拆除之前 ——
+	// 最后一次捕获退出诊断的机会。
+	if cs.logFile != nil && stderrBuf != nil {
+		if rest := strings.TrimSpace(stderrBuf.String()); rest != "" {
+			_, _ = cs.logFile.WriteString(rest + "\n")
 		}
 	}
 	close(cs.events)
@@ -1602,7 +1709,14 @@ func (cs *claudeSession) Send(prompt string, messageID string, images []core.Ima
 		})
 	}
 
-	attachDir := filepath.Join(cs.workDir, ".cc-connect", "attachments")
+	// Docker 模式：把附件 staging 进 per-user workspace 的挂载内，
+	// 使容器内 agent 能在 /workspace/.cc-connect/... 读到它们
+	// （宿主机 workDir 没有挂到容器任何可见位置）。
+	stageDir := cs.workDir
+	if spec := cs.dockerSpawn(); spec.Container != "" && spec.WorkspaceHostDir != "" {
+		stageDir = spec.WorkspaceHostDir
+	}
+	attachDir := filepath.Join(stageDir, ".cc-connect", "attachments")
 	if err := os.MkdirAll(attachDir, 0o755); err != nil {
 		slog.Warn("claudeSession: mkdir attachments failed", "error", err, "path", attachDir)
 	}
@@ -1637,7 +1751,14 @@ func (cs *claudeSession) Send(prompt string, messageID string, images []core.Ima
 	}
 
 	// Save files to disk so Claude Code can read them
-	filePaths := core.SaveFilesToDisk(cs.workDir, messageID, files)
+	filePaths := core.SaveFilesToDisk(stageDir, messageID, files)
+	if spec := cs.dockerSpawn(); spec.Container != "" && spec.MapPath != nil {
+		translated := make([]string, len(filePaths))
+		for i, p := range filePaths {
+			translated[i] = spec.MapPath(p)
+		}
+		filePaths = translated
+	}
 
 	// Build text part: user prompt + file path references
 	textPart := prompt
@@ -1645,6 +1766,13 @@ func (cs *claudeSession) Send(prompt string, messageID string, images []core.Ima
 		textPart = "Please analyze the attached file(s)."
 	} else if textPart == "" {
 		textPart = "Please analyze the attached image(s)."
+	}
+	if spec := cs.dockerSpawn(); spec.Container != "" && spec.MapPath != nil {
+		translated := make([]string, len(savedPaths))
+		for i, p := range savedPaths {
+			translated[i] = spec.MapPath(p)
+		}
+		savedPaths = translated
 	}
 	if len(savedPaths) > 0 {
 		textPart += "\n\n(Images also saved locally: " + strings.Join(savedPaths, ", ") + ")"
@@ -1658,6 +1786,12 @@ func (cs *claudeSession) Send(prompt string, messageID string, images []core.Ima
 		"type":    "user",
 		"message": map[string]any{"role": "user", "content": parts},
 	})
+}
+
+// dockerSpawn 返回 per-session 的 docker exec spec，本会话运行在宿主机上
+// （legacy / sudo 模式）时为零 spec。
+func (cs *claudeSession) dockerSpawn() core.DockerSpawnSpec {
+	return cs.dockerSpec
 }
 
 // RespondPermission writes a control_response to the Claude process stdin.
@@ -2102,6 +2236,10 @@ func (cs *claudeSession) Close() error {
 		}
 	}()
 
+	if cs.logFile != nil {
+		_ = cs.logFile.Close()
+		cs.logFile = nil
+	}
 	// Phase 1: Close stdin to signal EOF. Claude Code exits cleanly on
 	// stdin close, running Stop hooks (e.g. claude-mem session summary).
 	cs.stdinMu.Lock()
@@ -2309,4 +2447,15 @@ func filterEnv(env []string, key string) []string {
 		}
 	}
 	return out
+}
+
+// appendEnvAllowlistOnce 在 name 不在列表中时把它追加进白名单
+// （顺序无关；mergedAllowlist 随后去重 + 排序）。
+func appendEnvAllowlistOnce(list []string, name string) []string {
+	for _, v := range list {
+		if v == name {
+			return list
+		}
+	}
+	return append(list, name)
 }

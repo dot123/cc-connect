@@ -108,19 +108,29 @@ var DefaultEnvAllowlist = []string{
 }
 
 // SpawnOptions controls how a command is spawned. Zero value = legacy
-// supervisor-user spawn. Non-empty RunAsUser triggers sudo wrapping.
+// Supervisor-user spawn（零值时）。RunAsUser 非空会触发 sudo 包装；
+// Docker 非空则触发 `docker exec`，进入按范围划分的容器。
 type SpawnOptions struct {
 	RunAsUser    string
 	EnvAllowlist []string // extends DefaultEnvAllowlist, not a replacement
 	// WorkDir is the directory the spawned command should run in. Under
 	// sudo -i (IsolationMode) cmd.Dir is ignored because -i chdirs to the
 	// target user's HOME, so when WorkDir is set BuildSpawnCommand wraps the
-	// command to chdir into it via RunAsChdirEnv. Empty = leave cwd to -i.
+	// 命令为 chdir 进入该目录（RunasChdirEnv）。在 Docker 隔离模式下
+	// WorkDir 以 `docker exec -w` 形式传入。留空则 cwd 交给 -i / 镜像
+	// 默认值。
 	WorkDir string
+	// Docker 设置后，命令通过 `docker exec` 进入某个长期存在的按范围隔离的
+	// 容器执行，而不是在本地（或经 sudo）spawn。容器由引擎的 ContainerRuntime
+	// 创建并保持存活；BuildSpawnCommand 只发出 exec 调用，因此命令启动时容器
+	// 必须已经在运行。
+	// DockerSpawnSpec 本身定义在 container_runtime.go（无构建标签），
+	// 使 Windows 构建也使用同一类型。
+	Docker DockerSpawnSpec
 }
 
 func (o SpawnOptions) IsolationMode() bool {
-	return o.RunAsUser != ""
+	return o.RunAsUser != "" || o.Docker.Container != ""
 }
 
 func (o SpawnOptions) mergedAllowlist() []string {
@@ -130,6 +140,8 @@ func (o SpawnOptions) mergedAllowlist() []string {
 	}
 	if o.WorkDir != "" {
 		// The re-chdir wrapper needs this env var to survive --preserve-env.
+		// Docker 模式下 -w 参数直接处理 cwd，但保留该变量并加入白名单，
+		// 可避免两种隔离模式的过滤环境出现分歧。
 		seen[RunAsChdirEnv] = struct{}{}
 	}
 	for _, v := range o.EnvAllowlist {
@@ -137,6 +149,17 @@ func (o SpawnOptions) mergedAllowlist() []string {
 			continue
 		}
 		seen[v] = struct{}{}
+	}
+	// Docker 模式的额外变量（CC_PROJECT、CC_SESSION_KEY 等）只在容器 exec
+	// 场景存在；把它们加入 sudo 模式白名单会让 supervisor 的值经 sudo 自身
+	// 环境泄漏 —— 因此仅限定在 docker 分支内。
+	for _, v := range o.Docker.EnvAllowlist {
+		if v == "" {
+			continue
+		}
+		if o.Docker.Container != "" {
+			seen[v] = struct{}{}
+		}
 	}
 	out := make([]string, 0, len(seen))
 	for v := range seen {
@@ -147,12 +170,16 @@ func (o SpawnOptions) mergedAllowlist() []string {
 }
 
 // BuildSpawnCommand returns an *exec.Cmd that either invokes name/args
-// directly (legacy) or wraps them in `sudo -n -iu <user> --preserve-env=... -- name args...`.
+// （传统方式），或将其包装在 `sudo -n -iu <user> --preserve-env=... --
+// name args...` 中（OS 用户隔离），或通过 `docker exec` 在某个
+// 长期存在的按范围隔离的容器中运行（Docker 隔离）。
 //
-// Does NOT run the per-spawn re-check — callers should invoke
-// VerifyRunAsUserCheap immediately before Start() so a sudoers edit
-// between startup preflight and spawn is caught.
+// 本函数不执行每次 spawn 的重新检查 —— 调用方应在 Start() 之前
+// 立即调用对应的预检，以便尽早发现损坏的配置。
 func BuildSpawnCommand(ctx context.Context, opts SpawnOptions, name string, args ...string) *exec.Cmd {
+	if opts.Docker.Container != "" {
+		return buildDockerExecCommand(ctx, opts, name, args...)
+	}
 	if !opts.IsolationMode() {
 		return exec.CommandContext(ctx, name, args...)
 	}

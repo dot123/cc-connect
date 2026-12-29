@@ -86,7 +86,37 @@ type Agent struct {
 	// means legacy spawn as the supervisor user. See core/runas.go.
 	spawnOpts core.SpawnOptions
 
+	// dockerScope is the per-session Docker exec spec handed over by the
+	// engine (core.DockerScopeSetter) right before StartSession. Per-session
+	// rather than per-agent because the container is keyed on
+	// Bot+Platform+User while one Agent instance serves every user of the
+	// project. Zero value = spawn on the host as usual.
+	dockerScope core.DockerSpawnSpec
+	// botSkillDirs 是 bot 级 claude/skills 与 plugins 技能根（引擎在 docker
+	// 隔离开启时一次性设置）。与 dockerScope（会话级）分离：bot 目录与会话
+	// 活跃度无关，web 后台 /skills 列举随时可见。
+	botSkillDirs []string
+
 	mu sync.RWMutex
+}
+
+// SetDockerScope hands the engine's per-session container exec spec to the
+// agent. Called under the engine's session locks immediately before
+// StartSession, so the write and the spawn that reads it are serialized.
+func (a *Agent) SetDockerScope(spec core.DockerSpawnSpec) {
+	a.mu.Lock()
+	a.dockerScope = spec
+	a.mu.Unlock()
+}
+
+// SetBotSkillDirs installs the bot-level skill roots (docker isolation's
+// bots/<bot>/claude skills/ + plugins skill roots). One-time at docker
+// isolation enable — SkillDirs() carries them unconditionally so web/admin
+// enumeration never depends on an active session.
+func (a *Agent) SetBotSkillDirs(dirs []string) {
+	a.mu.Lock()
+	a.botSkillDirs = dirs
+	a.mu.Unlock()
 }
 
 var claudeProviderManagedEnvVars = map[string]struct{}{
@@ -705,9 +735,21 @@ func (a *Agent) startSession(ctx context.Context, sessionID, modelOverride strin
 	// prompt. Read under the mutex and pass through to newClaudeSession so the
 	// session picks up the right tool-prompt bundle at spawn time.
 	lang := a.lang
+	// Merge the engine's per-session docker exec spec into the spawn
+	// options: newClaudeSession sees Docker.Container and takes the exec
+	// path (path mapping + ApplyDockerExecEnv) from there.
+	spawnOpts := a.spawnOpts
+	if spec := a.dockerScope; spec.Container != "" {
+		spawnOpts.Docker = spec
+		// bot 级 plugins 以 --plugin-dir 装载进容器内 claude（与 SkillDirs()
+		// 的发现路径一致；两者缺一则发现与装载脱节）。
+		if spec.BotConfigDir != "" {
+			pluginDirs = append(pluginDirs, filepath.Join(spec.BotConfigDir, "plugins"))
+		}
+	}
 	a.mu.Unlock()
 
-	return newClaudeSession(ctx, workDir, a.cmd, a.cliExtraArgs, a.cmdArgsFlag, model, effort, sessionID, mode, systemPrompt, appendSystemPrompt, tools, disTools, pluginDirs, extraEnv, platformPrompt, a.spawnOpts, maxTok, ctxWin, a.ccDataDir, lang, toolResultMaxLen)
+	return newClaudeSession(ctx, workDir, a.cmd, a.cliExtraArgs, a.cmdArgsFlag, model, effort, sessionID, mode, systemPrompt, appendSystemPrompt, tools, disTools, pluginDirs, extraEnv, platformPrompt, spawnOpts, maxTok, ctxWin, a.ccDataDir, lang, toolResultMaxLen)
 }
 
 func (a *Agent) ListSessions(ctx context.Context) ([]core.AgentSessionInfo, error) {
@@ -1217,12 +1259,25 @@ func (a *Agent) SkillDirs() []string {
 	a.mu.RLock()
 	workDir := a.workDir
 	pluginDirs := append([]string(nil), a.pluginDirs...)
+	dockerScope := a.dockerScope
+	botSkillDirs := append([]string(nil), a.botSkillDirs...)
 	a.mu.RUnlock()
 	absDir, err := filepath.Abs(workDir)
 	if err != nil {
 		absDir = workDir
 	}
-	return claudeSkillDirs(absDir, claudeConfigHomeDir(), pluginDirs)
+	dirs := claudeSkillDirs(absDir, claudeConfigHomeDir(), pluginDirs)
+	// docker 隔离：bot 级 <bot>/claude 的 skills/ 与 plugins/ 也加载 ——
+	// configHome 是容器内用户级 ~/.claude，bot 级技能是另一层来源。
+	// botSkillDirs（启动期一次性设置）与 dockerScope（会话级）双通路：
+	// 会话级保证 spawn 装载与发现一致；bot 级保证 web 后台列举不依赖
+	// 会话活跃度。
+	if dockerScope.Container != "" && dockerScope.BotConfigDir != "" {
+		dirs = append(dirs, filepath.Join(dockerScope.BotConfigDir, "skills"))
+		dirs = append(dirs, skillroots.Find(filepath.Join(dockerScope.BotConfigDir, "plugins"))...)
+	}
+	dirs = append(dirs, botSkillDirs...)
+	return uniqueSkillDirs(dirs)
 }
 
 // ── ContextCompressor implementation ──────────────────────────

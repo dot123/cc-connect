@@ -604,6 +604,10 @@ type HistoryEntry struct {
 	Content       string    `json:"content"`
 	Timestamp     time.Time `json:"timestamp"`
 	PlatformMsgID string    `json:"platform_msg_id,omitempty"`
+	// Attachments lists the files exchanged with this entry (user→bot inbound
+	// filenames, or bot→user outbound sends). Empty keeps the JSONL line
+	// byte-identical to entries written before this field existed.
+	Attachments []string `json:"attachments,omitempty"`
 }
 
 // AgentSessionInfo describes one session as reported by the agent backend.

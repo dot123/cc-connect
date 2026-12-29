@@ -3969,3 +3969,50 @@ func TestLoad_ProjectPermissionReview(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateDockerIsolation_DisabledIsNoOp(t *testing.T) {
+	if err := validateDockerIsolation("projects[0]", DockerProjectIsolationConfig{}, ""); err != nil {
+		t.Errorf("disabled docker isolation must validate clean: %v", err)
+	}
+	off := false
+	if err := validateDockerIsolation("projects[0]", DockerProjectIsolationConfig{Enabled: &off}, ""); err != nil {
+		t.Errorf("explicitly disabled docker isolation must validate clean: %v", err)
+	}
+}
+
+func TestValidateDockerIsolation_RequiresImage(t *testing.T) {
+	on := true
+	err := validateDockerIsolation("projects[0]", DockerProjectIsolationConfig{Enabled: &on}, "")
+	if err == nil || !strings.Contains(err.Error(), "docker.image is required") {
+		t.Fatalf("missing image error = %v", err)
+	}
+}
+
+func TestValidateDockerIsolation_RejectsMultiWorkspace(t *testing.T) {
+	on := true
+	err := validateDockerIsolation("projects[0]", DockerProjectIsolationConfig{
+		Enabled: &on,
+		Image:   "cc-connect-runtime:local",
+	}, "multi-workspace")
+	if err == nil || !strings.Contains(err.Error(), "not compatible with mode") {
+		t.Fatalf("multi-workspace + docker isolation error = %v", err)
+	}
+}
+
+func TestValidateDockerIsolation_RejectsWhitespaceAndNegative(t *testing.T) {
+	on := true
+	cases := []DockerProjectIsolationConfig{
+		{Enabled: &on, Image: "img", IdleStopMins: intPtr(-1)},
+		{Enabled: &on, Image: "img", Memory: "1g\n"},
+		{Enabled: &on, Image: "img", CPUs: "0.5\t"},
+		{Enabled: &on, Image: "img", Network: "net "},
+		{Enabled: &on, Image: "img", ExecUser: "u\r"},
+	}
+	for i, c := range cases {
+		if err := validateDockerIsolation("projects[0]", c, ""); err == nil {
+			t.Errorf("case %d must be rejected", i)
+		}
+	}
+}
+
+func intPtr(v int) *int { return &v }

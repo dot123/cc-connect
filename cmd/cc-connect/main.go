@@ -244,6 +244,18 @@ var topLevelCommandHandlers = map[string]func([]string){
 	"web":       runWeb,
 }
 
+// anyDockerIsolation 报告配置中是否有任一项目启用了 docker 隔离 ——
+// 此时守护进程 socket 会被放宽到 0666，使容器内的 cc-connect CLI UID
+// 能访问它（非 docker 部署保持 0600）。
+func anyDockerIsolation(cfg *config.Config) bool {
+	for _, proj := range cfg.Projects {
+		if proj.Docker.Enabled != nil && *proj.Docker.Enabled {
+			return true
+		}
+	}
+	return false
+}
+
 func main() {
 	// Agy hooks require stdout to contain only the final JSON decision. Handle
 	// this internal command before update checks, logging, or normal CLI setup.
@@ -464,6 +476,29 @@ func main() {
 		}
 
 		engine := core.NewEngine(proj.Name, agent, platforms, sessionFile, lang)
+		// Docker 按用户容器隔离（按项目可选启用）。预检在引擎启动前运行，
+		// 使损坏的 docker 配置拒绝启动，而不是在对话中途静默降级。
+		if proj.Docker.Enabled != nil && *proj.Docker.Enabled {
+			dockerCfg := core.DockerConfig{
+				Enabled:      true,
+				Image:        proj.Docker.Image,
+				DataRoot:     proj.Docker.DataRoot,
+				IdleStopMins: derefInt(proj.Docker.IdleStopMins),
+				Memory:       proj.Docker.Memory,
+				CPUs:         proj.Docker.CPUs,
+				Network:      proj.Docker.Network,
+				ExecUser:     proj.Docker.ExecUser,
+				Name:         proj.Name,
+			}
+			if err := core.PreflightDocker(context.Background(), dockerCfg); err != nil {
+				slog.Error("docker isolation preflight failed, refusing to start", "project", proj.Name, "error", err)
+				os.Exit(1)
+			}
+			if err := engine.EnableDockerIsolation(dockerCfg, cfg.DataDir); err != nil {
+				slog.Error("failed to enable docker isolation", "project", proj.Name, "error", err)
+				os.Exit(1)
+			}
+		}
 		// Wire display settings including show_context_indicator and reply_footer
 		// Global [display] config can be overridden by project-level settings
 		mode, thinkingMessages, toolMessages, _, _, showCtx, showFooter, _ := config.EffectiveDisplay(cfg, &proj)
@@ -1397,6 +1432,15 @@ func main() {
 			apiSrv.SetTimerScheduler(timerSched)
 		}
 		apiSrv.Start()
+		// Socket 权限跟随部署模式：仅当某些项目启用 docker 隔离时才放宽为
+		// 0666（容器 UID 需要）；否则保持原来的 0600，使非 docker 部署
+		// 行为与之前完全一致。
+		if anyDockerIsolation(cfg) {
+			sock := apiSrv.SocketPath()
+			if err := os.Chmod(sock, 0o666); err != nil {
+				slog.Warn("chmod api socket for docker isolation failed", "error", err)
+			}
+		}
 	}
 
 	slog.Info("cc-connect is running", "projects", len(engines))
