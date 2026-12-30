@@ -1225,7 +1225,7 @@ func TestMgmt_AddPlatformToNewProject_DoesNotRequireEngine(t *testing.T) {
 	mgmt, ts, _ := testManagementServer(t, "tok")
 
 	var savedProject, savedPlatType string
-	mgmt.SetAddPlatformToProject(func(proj, platType string, opts map[string]any, workDir, agentType string, _ ProjectDockerConfig) error {
+	mgmt.SetAddPlatformToProject(func(proj, platType string, opts map[string]any, workDir, agentType string, _ ProjectDockerConfig, _ int) error {
 		savedProject = proj
 		savedPlatType = platType
 		return nil
@@ -1251,7 +1251,7 @@ func TestMgmt_AddPlatformToNewProject_RejectsMissingWorkDir(t *testing.T) {
 	mgmt, ts, _ := testManagementServer(t, "tok")
 
 	called := false
-	mgmt.SetAddPlatformToProject(func(proj, platType string, opts map[string]any, workDir, agentType string, _ ProjectDockerConfig) error {
+	mgmt.SetAddPlatformToProject(func(proj, platType string, opts map[string]any, workDir, agentType string, _ ProjectDockerConfig, _ int) error {
 		called = true
 		return nil
 	})

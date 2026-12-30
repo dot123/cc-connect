@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -537,6 +538,13 @@ func validateProjectWorkDir(workDir string) (string, error) {
 	trimmed := strings.TrimSpace(workDir)
 	if trimmed == "" {
 		return "", nil
+	}
+	// web 表单传的是字面 "~/..."（~ 未展开）；config 层的 expandHomeInConfig
+	// 在加载之后，校验在它之前 —— 在此先展开，与 config 语义一致。
+	if strings.HasPrefix(trimmed, "~") {
+		if home, herr := os.UserHomeDir(); herr == nil {
+			trimmed = filepath.Join(home, strings.TrimPrefix(trimmed, "~"))
+		}
 	}
 
 	info, err := os.Stat(trimmed)
