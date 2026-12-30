@@ -310,7 +310,12 @@
       "publicUrlRequiredGateway": "設定註冊 URL 時必須提供公開 Webhook 位址"
     },
     "fillIn": "請填寫：{{fields}}",
-    "restartAfterSave": "已儲存。重新啟動後生效。"
+    "restartAfterSave": "已儲存。重新啟動後生效。",
+    "dockerEnabled": "啟用 Docker 隔離",
+    "dockerImage": "執行階段鏡像",
+    "dockerIdleStop": "空閒停止（分鐘）",
+    "dockerMemory": "記憶體上限",
+    "dockerCpus": "CPU 上限"
   },
   "fields": {
     "botToken": "機器人 Token",

@@ -310,7 +310,12 @@
       "publicUrlRequiredGateway": "设置注册 URL 时必须提供公开 Webhook 地址"
     },
     "fillIn": "请填写：{{fields}}",
-    "restartAfterSave": "已保存。重启后生效。"
+    "restartAfterSave": "已保存。重启后生效。",
+    "dockerEnabled": "启用 Docker 隔离",
+    "dockerImage": "运行时镜像",
+    "dockerIdleStop": "空闲停止（分钟）",
+    "dockerMemory": "内存上限",
+    "dockerCpus": "CPU 上限"
   },
   "fields": {
     "botToken": "机器人 Token",

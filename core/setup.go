@@ -478,11 +478,22 @@ func (m *ManagementServer) handleSetupWeixinSave(w http.ResponseWriter, r *http.
 
 // ── Generic platform add (manual config) ─────────────────────
 
+// ProjectDockerConfig 是新建项目时写入 [projects.docker] 段的配置
+// （web 新增项目表单携带；Enabled 为 false 时不落任何 docker 字段）。
+type ProjectDockerConfig struct {
+	Enabled      bool   `json:"enabled"`
+	Image        string `json:"image"`
+	IdleStopMins int    `json:"idle_stop_mins"`
+	Memory       string `json:"memory"`
+	CPUs         string `json:"cpus"`
+}
+
 type AddPlatformRequest struct {
 	Type      string         `json:"type"`
 	Options   map[string]any `json:"options"`
 	WorkDir   string         `json:"work_dir"`
 	AgentType string         `json:"agent_type"`
+	Docker    ProjectDockerConfig `json:"docker"`
 }
 
 func (m *ManagementServer) handleProjectAddPlatform(w http.ResponseWriter, r *http.Request, projectName string) {
@@ -509,7 +520,7 @@ func (m *ManagementServer) handleProjectAddPlatform(w http.ResponseWriter, r *ht
 		mgmtError(w, http.StatusServiceUnavailable, "config persistence not available")
 		return
 	}
-	if err := m.addPlatformToProject(projectName, req.Type, req.Options, req.WorkDir, req.AgentType); err != nil {
+	if err := m.addPlatformToProject(projectName, req.Type, req.Options, req.WorkDir, req.AgentType, req.Docker); err != nil {
 		mgmtError(w, http.StatusInternalServerError, "save config: "+err.Error())
 		return
 	}

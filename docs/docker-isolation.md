@@ -85,6 +85,24 @@ daemon 侧直写（容器不挂 chats、不感知），与容器生命周期解�
 
 ## 六、日常运维（macOS + Docker Desktop 实录）
 
+### web 后台创建/启用 docker 项目
+
+web 后台「项目 → 新增项目」表单含**「启用 Docker 隔离」**勾选：
+
+- 勾选后保存即写入 config.toml 的 `[projects.docker]` 段，默认值即标准
+  部署配置：`image = "cc-connect-runtime:local"`、`idle_stop_mins = 300`、
+  `memory = "512m"`、`cpus = "0.5"`
+- 不勾选（默认关闭）时零值不落任何字段，TOML 保持干净
+- 保存后 `restart_required: true`——需重启/重载 daemon 才生效
+- 前提：宿主机已构建 `cc-connect-runtime:local` 镜像（第二节）；否则
+  启动 preflight 报 `image not present` 拒绝启动
+
+不勾选则新建非 docker 项目；隔离只能这样或手改 config.toml 两种方式开启。
+
+### 启动与入口
+
+### 启动与入口
+
 部署目录（本文例子 `~/cc-connect-docker/`，下称 `$DEPLOY`）持有一个
 `run.sh` 统一入口（杀旧实例 → go build → 带 `CC_LOG_FILE` 启动，
 日志轮转 10MB×3）：

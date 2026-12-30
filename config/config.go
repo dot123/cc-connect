@@ -3738,6 +3738,16 @@ func extractLineComment(line string) string {
 }
 
 // ProjectSettingsUpdate carries optional field updates for SaveProjectSettings.
+// ProjectDockerUpdate 是 web 新增项目时写入 [projects.docker] 段的配置。
+// 指针字段与 DockerProjectIsolationConfig 对齐（nil = 不落字段）。
+type ProjectDockerUpdate struct {
+	Enabled      *bool
+	Image        string
+	IdleStopMins *int
+	Memory       string
+	CPUs         string
+}
+
 type ProjectSettingsUpdate struct {
 	Language             *string
 	AdminFrom            *string
@@ -4038,7 +4048,7 @@ func RemoveProject(projectName string) error {
 // AddPlatformToProject appends a platform config to a project.
 // If the project doesn't exist, it is created using agentType and workDir when provided,
 // otherwise agent config is cloned from the first existing project when present.
-func AddPlatformToProject(projectName string, platform PlatformConfig, workDir, agentType string) error {
+func AddPlatformToProject(projectName string, platform PlatformConfig, workDir, agentType string, docker ProjectDockerUpdate) error {
 	configMu.Lock()
 	defer configMu.Unlock()
 	data, cfg, err := loadDocumentConfigLocked()
@@ -4082,6 +4092,15 @@ func AddPlatformToProject(projectName string, platform PlatformConfig, workDir, 
 		Name:      projectName,
 		Agent:     agentCfg,
 		Platforms: []PlatformConfig{platform},
+	}
+	// 新建项目携带 web 表单的 docker 隔离配置（enabled=false 时零值，
+	// omitempty 下不落任何字段——config.toml 干净）。
+	if docker.Enabled != nil && *docker.Enabled {
+		project.Docker.Enabled = docker.Enabled
+		project.Docker.Image = strings.TrimSpace(docker.Image)
+		project.Docker.IdleStopMins = docker.IdleStopMins
+		project.Docker.Memory = strings.TrimSpace(docker.Memory)
+		project.Docker.CPUs = strings.TrimSpace(docker.CPUs)
 	}
 	cfg.Projects = append(cfg.Projects, project)
 	block, err := serializeProjectBlock(project)

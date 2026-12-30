@@ -711,6 +711,12 @@ func (rt *ContainerRuntime) reapOnce(ctx context.Context) {
 		}
 		idle := !busy && st.lastActivity.Before(deadline)
 		name := st.container
+		slog.Debug("docker: reap candidate",
+			"scope", k,
+			"busy", busy,
+			"last_activity", st.lastActivity.Format(time.RFC3339),
+			"deadline", deadline.Format(time.RFC3339),
+			"idle", idle)
 		st.mu.Unlock()
 		if !idle || name == "" {
 			continue

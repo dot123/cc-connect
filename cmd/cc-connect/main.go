@@ -1268,11 +1268,17 @@ func main() {
 			})
 			return err
 		})
-		mgmtSrv.SetAddPlatformToProject(func(projectName, platType string, opts map[string]any, workDir, agentType string) error {
+		mgmtSrv.SetAddPlatformToProject(func(projectName, platType string, opts map[string]any, workDir, agentType string, docker core.ProjectDockerConfig) error {
 			if opts == nil {
 				opts = map[string]any{}
 			}
-			return config.AddPlatformToProject(projectName, config.PlatformConfig{Type: platType, Options: opts}, workDir, agentType)
+			enabled := docker.Enabled
+		im := docker.Image
+		ims := docker.IdleStopMins
+		mm := docker.Memory
+		mc := docker.CPUs
+		return config.AddPlatformToProject(projectName, config.PlatformConfig{Type: platType, Options: opts}, workDir, agentType,
+			config.ProjectDockerUpdate{Enabled: &enabled, Image: im, IdleStopMins: &ims, Memory: mm, CPUs: mc})
 		})
 		mgmtSrv.SetRemoveProject(func(projectName string) error {
 			if err := config.RemoveProject(projectName); err != nil {

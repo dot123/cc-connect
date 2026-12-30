@@ -322,7 +322,12 @@
       "publicUrlRequiredGateway": "Для регистрации вебхука укажите его публичный URL."
     },
     "fillIn": "Заполните: {{fields}}",
-    "restartAfterSave": "Сохранено. Изменение вступит в силу после перезапуска."
+    "restartAfterSave": "Сохранено. Изменение вступит в силу после перезапуска.",
+    "dockerEnabled": "Включить изоляцию Docker",
+    "dockerImage": "Образ рантайма",
+    "dockerIdleStop": "Остановка при простое (мин)",
+    "dockerMemory": "Лимит памяти",
+    "dockerCpus": "Лимит CPU"
   },
   "fields": {
     "botToken": "Токен бота",

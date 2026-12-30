@@ -318,7 +318,12 @@
       "publicUrlRequiredGateway": "La URL pública del webhook es obligatoria cuando se establece la URL de registro"
     },
     "fillIn": "Completa: {{fields}}",
-    "restartAfterSave": "Guardado. El cambio se aplicará tras reiniciar."
+    "restartAfterSave": "Guardado. El cambio se aplicará tras reiniciar.",
+    "dockerEnabled": "Habilitar aislamiento Docker",
+    "dockerImage": "Imagen en tiempo de ejecución",
+    "dockerIdleStop": "Parada por inactividad (minutos)",
+    "dockerMemory": "Límite de memoria",
+    "dockerCpus": "Límite de CPU"
   },
   "fields": {
     "botToken": "Token del bot",

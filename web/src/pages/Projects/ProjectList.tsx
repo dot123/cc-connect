@@ -71,6 +71,13 @@ function NewProject({ onClose, onSaved }: { onClose: () => void; onSaved: (how: 
   const [name, setName] = useState('');
   const [workDir, setWorkDir] = useState('');
   const [agentType, setAgentType] = useState('claudecode');
+  // Docker 隔离配置（可选）：启用后四项必填，写入 config.toml 的
+  // [projects.docker] 段。未启用时零值不落任何字段。
+  const [dockerEnabled, setDockerEnabled] = useState(true);
+  const [dockerImage, setDockerImage] = useState('cc-connect-runtime:local');
+  const [dockerIdleStop, setDockerIdleStop] = useState('300');
+  const [dockerMemory, setDockerMemory] = useState('512m');
+  const [dockerCpus, setDockerCpus] = useState('0.5');
 
   return (
     <Modal open onClose={onClose} title={t('setup.addProject')}>
@@ -79,13 +86,27 @@ function NewProject({ onClose, onSaved }: { onClose: () => void; onSaved: (how: 
           <Input label={t('setup.projectName')} value={name} onChange={(e) => setName(e.target.value.replace(/[^a-zA-Z0-9_-]/g, ''))} placeholder="my-project" autoComplete="off" />
           <Input label={t('setup.workDir')} value={workDir} onChange={(e) => setWorkDir(e.target.value)} placeholder="/path/to/project" autoComplete="off" spellCheck={false} />
           <Select label={t('setup.agentType')} value={agentType} onChange={setAgentType} options={AGENT_OPTIONS} />
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={dockerEnabled} onChange={(e) => setDockerEnabled(e.target.checked)} />
+            {t('setup.dockerEnabled')}
+          </label>
+          {dockerEnabled && (
+            <div className="space-y-4 border-t pt-4">
+              <Input label={t('setup.dockerImage')} value={dockerImage} onChange={(e) => setDockerImage(e.target.value)} placeholder="cc-connect-runtime:local" autoComplete="off" spellCheck={false} />
+              <Input label={t('setup.dockerIdleStop')} value={dockerIdleStop} onChange={(e) => setDockerIdleStop(e.target.value)} placeholder="300" autoComplete="off" spellCheck={false} />
+              <Input label={t('setup.dockerMemory')} value={dockerMemory} onChange={(e) => setDockerMemory(e.target.value)} placeholder="512m" autoComplete="off" spellCheck={false} />
+              <Input label={t('setup.dockerCpus')} value={dockerCpus} onChange={(e) => setDockerCpus(e.target.value)} placeholder="0.5" autoComplete="off" spellCheck={false} />
+            </div>
+          )}
           <ModalFooter>
             <Button variant="secondary" onClick={onClose}>{t('common.cancel')}</Button>
             <Button type="submit" disabled={!name || !workDir.trim()}>{t('setup.next')}</Button>
           </ModalFooter>
         </form>
       ) : (
-        <AddPlatform project={name} workDir={workDir} agentType={agentType} onBack={() => setStep('project')} onSaved={onSaved} />
+        <AddPlatform project={name} workDir={workDir} agentType={agentType}
+          docker={{ enabled: dockerEnabled, image: dockerImage, idle_stop_mins: Number(dockerIdleStop) || 0, memory: dockerMemory, cpus: dockerCpus }}
+          onBack={() => setStep('project')} onSaved={onSaved} />
       )}
     </Modal>
   );

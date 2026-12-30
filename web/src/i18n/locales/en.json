@@ -314,7 +314,12 @@
       "publicUrlRequiredGateway": "Public webhook URL is required when Register URL is set"
     },
     "fillIn": "Fill in: {{fields}}",
-    "restartAfterSave": "Saved. The change takes effect after a restart."
+    "restartAfterSave": "Saved. The change takes effect after a restart.",
+    "dockerEnabled": "Enable Docker isolation",
+    "dockerImage": "Runtime image",
+    "dockerIdleStop": "Idle stop (minutes)",
+    "dockerMemory": "Memory limit",
+    "dockerCpus": "CPU limit"
   },
   "fields": {
     "botToken": "Bot Token",

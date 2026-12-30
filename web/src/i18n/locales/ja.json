@@ -310,7 +310,12 @@
       "publicUrlRequiredGateway": "登録 URL を設定する場合は公開 Webhook URL が必須です"
     },
     "fillIn": "入力してください：{{fields}}",
-    "restartAfterSave": "保存しました。変更は再起動後に反映されます。"
+    "restartAfterSave": "保存しました。変更は再起動後に反映されます。",
+    "dockerEnabled": "Docker 分離を有効化",
+    "dockerImage": "実行時イメージ",
+    "dockerIdleStop": "アイドル停止（分）",
+    "dockerMemory": "メモリ上限",
+    "dockerCpus": "CPU 上限"
   },
   "fields": {
     "botToken": "ボットトークン",
