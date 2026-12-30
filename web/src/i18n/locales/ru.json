@@ -327,7 +327,8 @@
     "dockerImage": "Образ рантайма",
     "dockerIdleStop": "Остановка при простое (мин)",
     "dockerMemory": "Лимит памяти",
-    "dockerCpus": "Лимит CPU"
+    "dockerCpus": "Лимит CPU",
+    "resetOnIdle": "Ротация сессии (мин)"
   },
   "fields": {
     "botToken": "Токен бота",

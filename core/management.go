@@ -58,7 +58,7 @@ type ManagementServer struct {
 
 	setupFeishuSave      func(req FeishuSetupSaveRequest) error
 	setupWeixinSave      func(req WeixinSetupSaveRequest) error
-	addPlatformToProject func(projectName, platType string, opts map[string]any, workDir, agentType string, docker ProjectDockerConfig) error
+	addPlatformToProject func(projectName, platType string, opts map[string]any, workDir, agentType string, docker ProjectDockerConfig, resetOnIdle int) error
 	removeProject        func(projectName string) error
 	saveProjectSettings  func(projectName string, update ProjectSettingsUpdate) error
 	getProjectConfig     func(projectName string) map[string]any
@@ -108,7 +108,7 @@ func (m *ManagementServer) SetSetupWeixinSave(fn func(WeixinSetupSaveRequest) er
 	m.setupWeixinSave = fn
 }
 
-func (m *ManagementServer) SetAddPlatformToProject(fn func(string, string, map[string]any, string, string, ProjectDockerConfig) error) {
+func (m *ManagementServer) SetAddPlatformToProject(fn func(string, string, map[string]any, string, string, ProjectDockerConfig, int) error) {
 	m.addPlatformToProject = fn
 }
 

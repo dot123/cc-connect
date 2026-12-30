@@ -15,9 +15,11 @@ interface Props {
   onCancel: () => void;
   /** Docker 隔离配置（新建项目时携带）。 */
   docker?: { enabled: boolean; image: string; idle_stop_mins: number; memory: string; cpus: string };
+  /** 项目级会话轮换分钟数（0=禁用）。 */
+  resetOnIdle?: number;
 }
 
-export default function PlatformManualForm({ platformType, projectName, workDir, agentType, docker, onComplete, onCancel }: Props) {
+export default function PlatformManualForm({ platformType, projectName, workDir, agentType, docker, resetOnIdle, onComplete, onCancel }: Props) {
   const { t } = useTranslation();
   const meta = platformMeta[platformType];
   const [values, setValues] = useState<Record<string, any>>(() => {
@@ -77,7 +79,7 @@ export default function PlatformManualForm({ platformType, projectName, workDir,
           opts[f.key] = v;
         }
       }
-      const res = await addPlatformToProject(projectName, { type: platformType, options: opts, work_dir: workDir, agent_type: agentType, ...(docker ? { docker } : {}) });
+      const res = await addPlatformToProject(projectName, { type: platformType, options: opts, work_dir: workDir, agent_type: agentType, ...(docker ? { docker } : {}), ...(resetOnIdle ? { reset_on_idle_mins: resetOnIdle } : {}) });
       onComplete(res.restart_required);
     } catch (e) {
       setSaveError(e);

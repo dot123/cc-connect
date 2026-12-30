@@ -315,7 +315,8 @@
     "dockerImage": "运行时镜像",
     "dockerIdleStop": "空闲停止（分钟）",
     "dockerMemory": "内存上限",
-    "dockerCpus": "CPU 上限"
+    "dockerCpus": "CPU 上限",
+    "resetOnIdle": "空闲轮换（分钟）"
   },
   "fields": {
     "botToken": "机器人 Token",

@@ -494,6 +494,9 @@ type AddPlatformRequest struct {
 	WorkDir   string         `json:"work_dir"`
 	AgentType string         `json:"agent_type"`
 	Docker    ProjectDockerConfig `json:"docker"`
+	// ResetOnIdleMins：项目级会话轮换阈值（空闲 N 分钟无真实消息 → 下条消息开新会话）。
+	// 0 = 禁用（与 config 语义一致：0/nil 不落字段）。
+	ResetOnIdleMins int `json:"reset_on_idle_mins,omitempty"`
 }
 
 func (m *ManagementServer) handleProjectAddPlatform(w http.ResponseWriter, r *http.Request, projectName string) {
@@ -520,7 +523,7 @@ func (m *ManagementServer) handleProjectAddPlatform(w http.ResponseWriter, r *ht
 		mgmtError(w, http.StatusServiceUnavailable, "config persistence not available")
 		return
 	}
-	if err := m.addPlatformToProject(projectName, req.Type, req.Options, req.WorkDir, req.AgentType, req.Docker); err != nil {
+	if err := m.addPlatformToProject(projectName, req.Type, req.Options, req.WorkDir, req.AgentType, req.Docker, req.ResetOnIdleMins); err != nil {
 		mgmtError(w, http.StatusInternalServerError, "save config: "+err.Error())
 		return
 	}

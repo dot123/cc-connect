@@ -4048,7 +4048,7 @@ func RemoveProject(projectName string) error {
 // AddPlatformToProject appends a platform config to a project.
 // If the project doesn't exist, it is created using agentType and workDir when provided,
 // otherwise agent config is cloned from the first existing project when present.
-func AddPlatformToProject(projectName string, platform PlatformConfig, workDir, agentType string, docker ProjectDockerUpdate) error {
+func AddPlatformToProject(projectName string, platform PlatformConfig, workDir, agentType string, docker ProjectDockerUpdate, resetOnIdleMins int) error {
 	configMu.Lock()
 	defer configMu.Unlock()
 	data, cfg, err := loadDocumentConfigLocked()
@@ -4101,6 +4101,11 @@ func AddPlatformToProject(projectName string, platform PlatformConfig, workDir, 
 		project.Docker.IdleStopMins = docker.IdleStopMins
 		project.Docker.Memory = strings.TrimSpace(docker.Memory)
 		project.Docker.CPUs = strings.TrimSpace(docker.CPUs)
+	}
+	// reset_on_idle_mins 项目级（会话轮换）：>0 才落（0 = 禁用，omitempty 不写）。
+	if resetOnIdleMins > 0 {
+		v := resetOnIdleMins
+		project.ResetOnIdleMins = &v
 	}
 	cfg.Projects = append(cfg.Projects, project)
 	block, err := serializeProjectBlock(project)

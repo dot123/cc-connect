@@ -319,7 +319,8 @@
     "dockerImage": "Runtime image",
     "dockerIdleStop": "Idle stop (minutes)",
     "dockerMemory": "Memory limit",
-    "dockerCpus": "CPU limit"
+    "dockerCpus": "CPU limit",
+    "resetOnIdle": "Session rotation (minutes)"
   },
   "fields": {
     "botToken": "Bot Token",

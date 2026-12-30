@@ -315,7 +315,8 @@
     "dockerImage": "런타임 이미지",
     "dockerIdleStop": "유휴 중지 (분)",
     "dockerMemory": "메모리 한도",
-    "dockerCpus": "CPU 한도"
+    "dockerCpus": "CPU 한도",
+    "resetOnIdle": "세션 교체 (분)"
   },
   "fields": {
     "botToken": "봇 토큰",

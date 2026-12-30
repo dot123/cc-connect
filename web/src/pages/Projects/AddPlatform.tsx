@@ -12,13 +12,15 @@ interface Props {
   agentType?: string;
   /** Docker 隔离配置（新建项目时携带进 [projects.docker] 段）。 */
   docker?: { enabled: boolean; image: string; idle_stop_mins: number; memory: string; cpus: string };
+  /** 项目级会话轮换分钟数（0=禁用）。 */
+  resetOnIdle?: number;
   /** Leads to the step before the list. */
   onBack?: () => void;
   onSaved: (how: 'scanned' | 'entered', restartRequired: boolean) => void;
 }
 
 /** The steps of a dialog that connect a project to a chat app: choose one, then scan a code or fill in a form. */
-export default function AddPlatform({ project, workDir, agentType, docker, onBack, onSaved }: Props) {
+export default function AddPlatform({ project, workDir, agentType, docker, resetOnIdle, onBack, onSaved }: Props) {
   const { t } = useTranslation();
   const [type, setType] = useState('');
 
@@ -35,7 +37,7 @@ export default function AddPlatform({ project, workDir, agentType, docker, onBac
       </>
     );
   }
-  const target = { projectName: project, workDir, agentType, docker, onCancel: () => setType('') };
+  const target = { projectName: project, workDir, agentType, docker, resetOnIdle, onCancel: () => setType('') };
   return isScanned(type)
     ? <PlatformSetupQR platformType={type as 'feishu' | 'weixin'} {...target} onComplete={() => onSaved('scanned', true)} />
     : <PlatformManualForm platformType={type} {...target} onComplete={(restart) => onSaved('entered', restart)} />;

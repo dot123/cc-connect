@@ -323,7 +323,8 @@
     "dockerImage": "Imagen en tiempo de ejecución",
     "dockerIdleStop": "Parada por inactividad (minutos)",
     "dockerMemory": "Límite de memoria",
-    "dockerCpus": "Límite de CPU"
+    "dockerCpus": "Límite de CPU",
+    "resetOnIdle": "Rotación de sesión (minutos)"
   },
   "fields": {
     "botToken": "Token del bot",

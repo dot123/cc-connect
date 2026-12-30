@@ -78,6 +78,8 @@ function NewProject({ onClose, onSaved }: { onClose: () => void; onSaved: (how: 
   const [dockerIdleStop, setDockerIdleStop] = useState('300');
   const [dockerMemory, setDockerMemory] = useState('512m');
   const [dockerCpus, setDockerCpus] = useState('0.5');
+  // 项目级会话轮换：空闲 N 分钟无真实消息 → 下条消息开新会话（0=禁用）
+  const [resetOnIdle, setResetOnIdle] = useState('299');
 
   return (
     <Modal open onClose={onClose} title={t('setup.addProject')}>
@@ -86,6 +88,7 @@ function NewProject({ onClose, onSaved }: { onClose: () => void; onSaved: (how: 
           <Input label={t('setup.projectName')} value={name} onChange={(e) => setName(e.target.value.replace(/[^a-zA-Z0-9_-]/g, ''))} placeholder="my-project" autoComplete="off" />
           <Input label={t('setup.workDir')} value={workDir} onChange={(e) => setWorkDir(e.target.value)} placeholder="/path/to/project" autoComplete="off" spellCheck={false} />
           <Select label={t('setup.agentType')} value={agentType} onChange={setAgentType} options={AGENT_OPTIONS} />
+          <Input label={t('setup.resetOnIdle')} value={resetOnIdle} onChange={(e) => setResetOnIdle(e.target.value)} placeholder="299" autoComplete="off" spellCheck={false} />
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" checked={dockerEnabled} onChange={(e) => setDockerEnabled(e.target.checked)} />
             {t('setup.dockerEnabled')}
@@ -106,6 +109,7 @@ function NewProject({ onClose, onSaved }: { onClose: () => void; onSaved: (how: 
       ) : (
         <AddPlatform project={name} workDir={workDir} agentType={agentType}
           docker={{ enabled: dockerEnabled, image: dockerImage, idle_stop_mins: Number(dockerIdleStop) || 0, memory: dockerMemory, cpus: dockerCpus }}
+          resetOnIdle={resetOnIdle ? Number(resetOnIdle) : 0}
           onBack={() => setStep('project')} onSaved={onSaved} />
       )}
     </Modal>
