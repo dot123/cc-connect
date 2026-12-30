@@ -84,7 +84,7 @@ function NewProject({ onClose, onSaved }: { onClose: () => void; onSaved: (how: 
   return (
     <Modal open onClose={onClose} title={t('setup.addProject')}>
       {step === 'project' ? (
-        <form noValidate onSubmit={(e) => { e.preventDefault(); if (name && workDir.trim()) setStep('app'); }} className="space-y-4">
+        <form noValidate onSubmit={(e) => { e.preventDefault(); if (name && (workDir.trim() || dockerEnabled)) setStep('app'); }} className="space-y-4">
           <Input label={t('setup.projectName')} value={name} onChange={(e) => setName(e.target.value.replace(/[^a-zA-Z0-9_-]/g, ''))} placeholder="my-project" autoComplete="off" />
           <Input label={t('setup.workDir')} value={workDir} onChange={(e) => setWorkDir(e.target.value)} placeholder="/path/to/project" autoComplete="off" spellCheck={false} />
           <Select label={t('setup.agentType')} value={agentType} onChange={setAgentType} options={AGENT_OPTIONS} />
