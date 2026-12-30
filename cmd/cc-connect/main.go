@@ -1230,11 +1230,16 @@ func main() {
 			if platType == "" {
 				platType = "feishu"
 			}
+			den := req.Docker.Enabled
+			dim := req.Docker.IdleStopMins
+			dmem := req.Docker.Memory
+			dcpu := req.Docker.CPUs
 			_, err := config.EnsureProjectWithFeishuPlatform(config.EnsureProjectWithFeishuOptions{
 				ProjectName:  req.ProjectName,
 				PlatformType: platType,
 				WorkDir:      req.WorkDir,
 				AgentType:    req.AgentType,
+				Docker: config.ProjectDockerUpdate{Enabled: &den, IdleStopMins: &dim, Memory: dmem, CPUs: dcpu},
 			})
 			if err != nil {
 				return fmt.Errorf("ensure project: %w", err)

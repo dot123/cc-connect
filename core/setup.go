@@ -31,6 +31,8 @@ type FeishuSetupSaveRequest struct {
 	OwnerOpenID  string `json:"owner_open_id"`
 	WorkDir      string `json:"work_dir"`
 	AgentType    string `json:"agent_type"`
+	// Docker 隔离配置（QR 扫码建项目时携带；enabled=false 不落字段）。
+	Docker ProjectDockerConfig `json:"docker"`
 }
 
 type WeixinSetupSaveRequest struct {

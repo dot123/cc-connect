@@ -15,12 +15,14 @@ interface Props {
   projectName: string;
   workDir?: string;
   agentType?: string;
+  /** Docker 隔离配置（新建项目时携带）。 */
+  docker?: { enabled: boolean; image: string; idle_stop_mins: number; memory: string; cpus: string };
   /** The platform has been saved. It works after a restart. */
   onComplete: () => void;
   onCancel: () => void;
 }
 
-export default function PlatformSetupQR({ platformType, projectName, workDir, agentType, onComplete, onCancel }: Props) {
+export default function PlatformSetupQR({ platformType, projectName, workDir, agentType, docker, onComplete, onCancel }: Props) {
   const { t } = useTranslation();
   const [phase, setPhase] = useState<Phase>('idle');
   const [qrUrl, setQrUrl] = useState('');
@@ -83,6 +85,7 @@ export default function PlatformSetupQR({ platformType, projectName, workDir, ag
                 owner_open_id: res.owner_open_id,
                 work_dir: workDir,
                 agent_type: agentType,
+                ...(docker ? { docker } : {}),
               });
               pollingRef.current = false;
               onComplete();

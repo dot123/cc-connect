@@ -2245,6 +2245,8 @@ type EnsureProjectWithFeishuOptions struct {
 	CloneFromProject string // optional source project name to clone agent config from
 	WorkDir          string // optional default work_dir when creating project
 	AgentType        string // optional default agent type when no source project exists, default "codex"
+	// Docker 隔离配置（QR 扫码建项目时携带；enabled=false 不落字段）。
+	Docker ProjectDockerUpdate
 }
 
 // EnsureProjectWithFeishuResult describes whether project provisioning created a new project.
@@ -2353,6 +2355,14 @@ func EnsureProjectWithFeishuPlatform(opts EnsureProjectWithFeishuOptions) (*Ensu
 	if workDir != "" {
 		proj.Agent.Options["work_dir"] = workDir
 	}
+	// 新建项目携带 docker 隔离配置（QR 扫码流与手动表单同语义；enabled=false 不落字段）。
+	if opts.Docker.Enabled != nil && *opts.Docker.Enabled {
+		proj.Docker.Enabled = opts.Docker.Enabled
+		proj.Docker.Image = strings.TrimSpace(opts.Docker.Image)
+		proj.Docker.IdleStopMins = opts.Docker.IdleStopMins
+		proj.Docker.Memory = strings.TrimSpace(opts.Docker.Memory)
+		proj.Docker.CPUs = strings.TrimSpace(opts.Docker.CPUs)
+	}
 
 	lines, hadTrailing := splitConfigLines(raw)
 	if len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) != "" {
@@ -2376,6 +2386,24 @@ func EnsureProjectWithFeishuPlatform(opts EnsureProjectWithFeishuOptions) (*Ensu
 	lines = append(lines, fmt.Sprintf("type = %s", quoteTomlString(platformType)))
 	lines = append(lines, "")
 	lines = append(lines, "[projects.platforms.options]")
+	// docker 隔离段（QR 扫码建项目携带；enabled=false 不落任何字段）。
+	if proj.Docker.Enabled != nil && *proj.Docker.Enabled {
+		lines = append(lines, "")
+		lines = append(lines, "[projects.docker]")
+		lines = append(lines, fmt.Sprintf("enabled = %v", *proj.Docker.Enabled))
+		if img := strings.TrimSpace(proj.Docker.Image); img != "" {
+			lines = append(lines, fmt.Sprintf("image = %s", quoteTomlString(img)))
+		}
+		if proj.Docker.IdleStopMins != nil {
+			lines = append(lines, fmt.Sprintf("idle_stop_mins = %d", *proj.Docker.IdleStopMins))
+		}
+		if mem := strings.TrimSpace(proj.Docker.Memory); mem != "" {
+			lines = append(lines, fmt.Sprintf("memory = %s", quoteTomlString(mem)))
+		}
+		if cpu := strings.TrimSpace(proj.Docker.CPUs); cpu != "" {
+			lines = append(lines, fmt.Sprintf("cpus = %s", quoteTomlString(cpu)))
+		}
+	}
 	if err := writeRawConfig(joinConfigLines(lines, hadTrailing)); err != nil {
 		return nil, err
 	}

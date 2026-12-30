@@ -40,6 +40,7 @@ export const setupFeishuPoll = (deviceCode: string, baseUrl?: string) =>
 export const setupFeishuSave = (body: {
   project: string; app_id: string; app_secret: string; platform_type: string;
   owner_open_id?: string; work_dir?: string; agent_type?: string;
+  docker?: { enabled: boolean; image: string; idle_stop_mins: number; memory: string; cpus: string };
 }) => api.post<{ message: string; restart_required: boolean }>('/setup/feishu/save', body);
 
 export const setupWeixinBegin = (apiUrl?: string) =>
