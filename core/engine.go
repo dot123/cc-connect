@@ -7559,6 +7559,12 @@ func (e *Engine) startUnsolicitedReader(state *interactiveState, session *Sessio
 // startIdleUnsolicitedReader hands Events back to the background reader only
 // after the foreground queue is empty. The caller still owns the session lock.
 func (e *Engine) startIdleUnsolicitedReader(state *interactiveState, session *Session, sessions *SessionManager, sessionKey, workspaceDir string) {
+	// Docker 隔离下 idle 会触发容器回收（进程被杀）——盯着一个即将被回收的
+	// 进程读流只会产出"回收时死进程"的假错误（❌ unrecognized_model 主动发送）。
+	// docker 会话的 unsolicited 输出由容器生命周期本身裁决，跳过 reader。
+	if e.dockerRuntime() != nil {
+		return
+	}
 	// The idle close was armed before the drain (upstream semantics); do not
 	// re-arm here while the busy lock is still held — the Goal exit test
 	// requires scheduling to be interceptable only after the unlock.
