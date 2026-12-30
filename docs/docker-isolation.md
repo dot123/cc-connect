@@ -18,6 +18,9 @@ docker 隔离开启的飞书机器人的设计与部署文档。源码即本仓�
    重启无需注册表即可找回同一容器；共享会话（`platform:chatID`）落到
    chat 级身份，仍隔离只是按会话共享
 6. 活动语义：只有真实用户消息刷新空闲计时（agent 输出/心跳/工具不刷新）
+   - docker busy 判定：**最后真实用户消息在 idle 窗口内**即 busy（回合紧随消息，
+     保护该回合）；窗口外闲 → reaper 停容器（会话记录持久在 `home/.claude`，下条消息
+     resume）。按"进程存活"判 busy 会把常驻 claude 进程永判 busy → 容器永不回收
 
 ## 二、构建运行时镜像（一次性）
 
@@ -143,6 +146,9 @@ inode）→ 存量容器 send 报 connection refused。启动期 purge 自动处
 - `data_dir` 必须绝对路径（相对路径随启动 CWD 漂移 → 重启后容器 bind
   mount 死链；绝对路径后任何方式重启都不用动容器）
 - `work_dir` 仅 agent 创建校验用（docker 模式运行时 cwd 是容器 `/workspace`）
+- `idle_stop_mins` **可热加载**：改 `[projects.docker] idle_stop_mins` +
+  `/api/v1/reload` 即生效，无需重启 daemon（reapOnce 每 tick 读新值）；
+  tick 间隔仍是启动时算的（容忍一个 interval 的陈旧）
 - `data_dir` 是顶层键，写进 `[log]` 段会被忽略
 - docker 隔离与 `mode = "multi-workspace"` 不兼容（校验拒绝）
 - 仅 claudecode agent 支持 docker 隔离；其它 agent fail-closed 报错

@@ -711,12 +711,6 @@ func (rt *ContainerRuntime) reapOnce(ctx context.Context) {
 		}
 		idle := !busy && st.lastActivity.Before(deadline)
 		name := st.container
-		slog.Debug("docker: reap candidate",
-			"scope", k,
-			"busy", busy,
-			"last_activity", st.lastActivity.Format(time.RFC3339),
-			"deadline", deadline.Format(time.RFC3339),
-			"idle", idle)
 		st.mu.Unlock()
 		if !idle || name == "" {
 			continue
@@ -727,6 +721,24 @@ func (rt *ContainerRuntime) reapOnce(ctx context.Context) {
 		}
 		slog.Info("docker: idle-stopped scope container", "container", name, "idle_stop_mins", rt.cfg.IdleStopMins)
 	}
+}
+
+// SetIdleStopMins 热更新空闲回收阈值（config reload 路径）。reapOnce 每 tick
+// 读 rt.cfg.IdleStopMins —— 改配置 + /api/v1/reload 后下一个 tick 即生效，
+// 无需重启 daemon。tick 间隔仍是启动时算的（容忍一个 interval 的陈旧），
+// 因为 reaper 只需要"够频繁"地检查，阈值才是语义。
+func (rt *ContainerRuntime) SetIdleStopMins(mins int) {
+	rt.mu.Lock()
+	rt.cfg.IdleStopMins = mins
+	rt.mu.Unlock()
+}
+
+// IdleStopMins returns the hot-reloadable idle threshold; callers (engine
+// busyChecker) read it under rt.mu so a config reload cannot race them.
+func (rt *ContainerRuntime) IdleStopMins() int {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.cfg.IdleStopMins
 }
 
 // StopAll stops every container this runtime owns (engine shutdown).

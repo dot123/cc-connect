@@ -1220,6 +1220,14 @@ func (e *Engine) EnableDockerIsolation(cfg DockerConfig, ccDataDir string) error
 	return nil
 }
 
+// ReloadDockerIdleStop 热更新 docker 隔离的空闲回收阈值（config reload 路径：
+// 改 [projects.docker] idle_stop_mins + /api/v1/reload 即生效，无需重启 daemon）。
+func (e *Engine) ReloadDockerIdleStop(mins int) {
+	if rt := e.dockerRuntime(); rt != nil {
+		rt.SetIdleStopMins(mins)
+	}
+}
+
 // dockerRuntime 返回容器 runtime，隔离关闭时为 nil。
 func (e *Engine) dockerRuntime() *ContainerRuntime {
 	e.dockerMu.Lock()
@@ -3223,9 +3231,21 @@ func (e *Engine) Start() error {
 			e.interactiveMu.Lock()
 			st, live := e.interactiveStates[sessionKey]
 			e.interactiveMu.Unlock()
-			// 条目存在不等于会话存活：轮次结束后 state 条目会残留（resume/workspace
-			// 跟踪要用），按条目存在判 busy 会让 docker 容器永不 idle-stop。查进程真实存活。
-			return live && st.agentSession != nil && st.agentSession.Alive()
+			if !live || st.agentSession == nil || !st.agentSession.Alive() {
+				return false
+			}
+			// docker 语义重定义 busy：回合紧随用户消息——"最后真实用户消息在
+			// idle 窗口内"（保护该回合）即 busy；窗口外（空闲）→ 交给 reaper 按
+			// lastActivity 停容器（会话记录持久在 home/.claude，下条消息 resume）。
+			// 旧语义（进程存活）会把常驻 claude 进程判成 busy → 容器永久不成立。
+			if s := e.sessions.ActiveSession(sessionKey); s != nil {
+				s.mu.Lock()
+				lastUser := s.LastUserActivity
+				s.mu.Unlock()
+				window := time.Duration(rt.IdleStopMins()) * time.Minute
+				return lastUser.After(time.Now().Add(-window))
+			}
+			return true // 无会话记录 → 保守不回收
 		})
 		rt.StartReaper(e.ctx)
 	}

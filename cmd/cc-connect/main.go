@@ -2100,6 +2100,11 @@ func reloadConfig(configPath, projName string, engine *core.Engine) (*core.Confi
 		result.ProvidersUpdated = engine.ReloadProviders(providers, active)
 	}
 
+	// Reload docker isolation idle-stop threshold (hot; was startup-only snapshot)
+	if proj.Docker.Enabled != nil && *proj.Docker.Enabled && proj.Docker.IdleStopMins != nil {
+		engine.ReloadDockerIdleStop(*proj.Docker.IdleStopMins)
+	}
+
 	// Reload custom commands
 	engine.ClearCommands("config")
 	for _, c := range cfg.Commands {

@@ -640,3 +640,35 @@ func TestFindPluginSkillDirs(t *testing.T) {
 		}
 	}
 }
+
+func TestReapOnceStopsIdleContainer(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "bots", "proj", "users", "ou_a", "home"), 0o755)
+	os.MkdirAll(filepath.Join(root, "bots", "proj", "users", "ou_a", "workspace"), 0o755)
+	fr := &recordingDockerRunner{}
+	rt := NewContainerRuntime(DockerConfig{Enabled: true, Image: "img", IdleStopMins: 2, DataRoot: root}, root, fr)
+	scope, ok := ScopeFromSessionKey("proj", "feishu:oc_a:ou_a")
+	if !ok {
+		t.Fatal("scope derivation failed")
+	}
+	name, err := rt.EnsureRunning(context.Background(), scope)
+	if err != nil || name == "" {
+		t.Fatalf("ensure failed: %v %q", err, name)
+	}
+	// backdate lastActivity past the 2-minute deadline
+	st := rt.stateFor("proj", "feishu:oc_a:ou_a")
+	st.mu.Lock()
+	st.lastActivity = time.Now().Add(-3 * time.Minute)
+	st.mu.Unlock()
+	// busyChecker nil → local busy=false
+	rt.reapOnce(context.Background())
+	found := false
+	for _, c := range fr.calls {
+		if len(c) >= 2 && c[0] == "stop" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("reapOnce did not stop the idle container; calls=%v", fr.calls)
+	}
+}
