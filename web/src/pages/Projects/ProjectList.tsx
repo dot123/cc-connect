@@ -103,7 +103,7 @@ function NewProject({ onClose, onSaved }: { onClose: () => void; onSaved: (how: 
           )}
           <ModalFooter>
             <Button variant="secondary" onClick={onClose}>{t('common.cancel')}</Button>
-            <Button type="submit" disabled={!name || !workDir.trim()}>{t('setup.next')}</Button>
+            <Button type="submit" disabled={!name || (!workDir.trim() && !dockerEnabled)}>{t('setup.next')}</Button>
           </ModalFooter>
         </form>
       ) : (
