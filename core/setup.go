@@ -33,6 +33,8 @@ type FeishuSetupSaveRequest struct {
 	AgentType    string `json:"agent_type"`
 	// Docker 隔离配置（QR 扫码建项目时携带；enabled=false 不落字段）。
 	Docker ProjectDockerConfig `json:"docker"`
+	// ResetOnIdleMins：项目级会话轮换阈值（0=禁用不落字段）。
+	ResetOnIdleMins int `json:"reset_on_idle_mins,omitempty"`
 }
 
 type WeixinSetupSaveRequest struct {

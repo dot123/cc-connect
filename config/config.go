@@ -2247,6 +2247,8 @@ type EnsureProjectWithFeishuOptions struct {
 	AgentType        string // optional default agent type when no source project exists, default "codex"
 	// Docker 隔离配置（QR 扫码建项目时携带；enabled=false 不落字段）。
 	Docker ProjectDockerUpdate
+	// ResetOnIdleMins：项目级会话轮换阈值（QR 扫码建项目时携带；0=禁用不落）。
+	ResetOnIdleMins int
 }
 
 // EnsureProjectWithFeishuResult describes whether project provisioning created a new project.
@@ -2363,6 +2365,11 @@ func EnsureProjectWithFeishuPlatform(opts EnsureProjectWithFeishuOptions) (*Ensu
 		proj.Docker.Memory = strings.TrimSpace(opts.Docker.Memory)
 		proj.Docker.CPUs = strings.TrimSpace(opts.Docker.CPUs)
 	}
+	// reset_on_idle_mins 项目级会话轮换（QR 流与手动表单同语义；0=禁用不落）。
+	if opts.ResetOnIdleMins > 0 {
+		v := opts.ResetOnIdleMins
+		proj.ResetOnIdleMins = &v
+	}
 
 	lines, hadTrailing := splitConfigLines(raw)
 	if len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) != "" {
@@ -2403,6 +2410,11 @@ func EnsureProjectWithFeishuPlatform(opts EnsureProjectWithFeishuOptions) (*Ensu
 		if cpu := strings.TrimSpace(proj.Docker.CPUs); cpu != "" {
 			lines = append(lines, fmt.Sprintf("cpus = %s", quoteTomlString(cpu)))
 		}
+	}
+	// reset_on_idle_mins 项目级（会话轮换；0/nil 不落）。
+	if proj.ResetOnIdleMins != nil && *proj.ResetOnIdleMins > 0 {
+		lines = append(lines, "")
+		lines = append(lines, fmt.Sprintf("reset_on_idle_mins = %d", *proj.ResetOnIdleMins))
 	}
 	if err := writeRawConfig(joinConfigLines(lines, hadTrailing)); err != nil {
 		return nil, err

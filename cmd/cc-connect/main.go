@@ -1239,7 +1239,8 @@ func main() {
 				PlatformType: platType,
 				WorkDir:      req.WorkDir,
 				AgentType:    req.AgentType,
-				Docker: config.ProjectDockerUpdate{Enabled: &den, IdleStopMins: &dim, Memory: dmem, CPUs: dcpu},
+				Docker: config.ProjectDockerUpdate{Enabled: &den, Image: req.Docker.Image, IdleStopMins: &dim, Memory: dmem, CPUs: dcpu},
+				ResetOnIdleMins: req.ResetOnIdleMins,
 			})
 			if err != nil {
 				return fmt.Errorf("ensure project: %w", err)
