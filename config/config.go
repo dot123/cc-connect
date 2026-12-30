@@ -2377,6 +2377,11 @@ func EnsureProjectWithFeishuPlatform(opts EnsureProjectWithFeishuOptions) (*Ensu
 	}
 	lines = append(lines, "[[projects]]")
 	lines = append(lines, fmt.Sprintf("name = %s", quoteTomlString(proj.Name)))
+	// reset_on_idle_mins 项目级键：紧跟 name（裸键跟随最近的表头，放 docker/platforms
+	// 之后会被并进 projects.docker 表 —— 必须在第一个子表头之前）。
+	if proj.ResetOnIdleMins != nil && *proj.ResetOnIdleMins > 0 {
+		lines = append(lines, fmt.Sprintf("reset_on_idle_mins = %d", *proj.ResetOnIdleMins))
+	}
 	lines = append(lines, "")
 	lines = append(lines, "[projects.agent]")
 	lines = append(lines, fmt.Sprintf("type = %s", quoteTomlString(proj.Agent.Type)))
@@ -2410,11 +2415,6 @@ func EnsureProjectWithFeishuPlatform(opts EnsureProjectWithFeishuOptions) (*Ensu
 		if cpu := strings.TrimSpace(proj.Docker.CPUs); cpu != "" {
 			lines = append(lines, fmt.Sprintf("cpus = %s", quoteTomlString(cpu)))
 		}
-	}
-	// reset_on_idle_mins 项目级（会话轮换；0/nil 不落）。
-	if proj.ResetOnIdleMins != nil && *proj.ResetOnIdleMins > 0 {
-		lines = append(lines, "")
-		lines = append(lines, fmt.Sprintf("reset_on_idle_mins = %d", *proj.ResetOnIdleMins))
 	}
 	if err := writeRawConfig(joinConfigLines(lines, hadTrailing)); err != nil {
 		return nil, err
