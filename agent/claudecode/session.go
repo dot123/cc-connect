@@ -37,7 +37,9 @@ type claudeSession struct {
 	// logFile 是 per-session 的容器日志句柄（仅 docker 隔离）：
 	// 容器内 claude 进程的 stderr 会刷新到这里供运维调试。nil = 无日志
 	// （宿主机 spawn 模式）。
-	logFile          *os.File
+	logFile *os.File
+	// imageRecorder 落盘点回调：图片写盘后以落盘名记 chats（记录=磁盘）。
+	imageRecorder    func(imageDiskName string)
 	cmd              *exec.Cmd
 	stdin            io.WriteCloser
 	stdinMu          sync.Mutex
@@ -1724,14 +1726,31 @@ func (cs *claudeSession) Send(prompt string, messageID string, images []core.Ima
 	var parts []map[string]any
 	var savedPaths []string
 
+	// 落盘点派生：与写盘同款的派生名**一次派生、双用**——记录与磁盘单一名称。
+	derived := make([]string, len(images))
+	for i := range images {
+		derived[i] = fmt.Sprintf("img_%d_%d%s", time.Now().UnixMilli(), i, core.ExtFromMime(images[i].MimeType))
+	}
+
+	// 落盘点记录：以派生名记 chats（记录=磁盘）。
+	if cs.imageRecorder != nil {
+		for _, fname := range derived {
+			cs.imageRecorder(fname)
+		}
+	}
+
 	// Save and encode images
 	for i, img := range images {
-		ext := core.ExtFromMime(img.MimeType)
-		fname := fmt.Sprintf("img_%d_%d%s", time.Now().UnixMilli(), i, ext)
+		fname := derived[i]
 		fpath := filepath.Join(attachDir, fname)
 		if err := os.WriteFile(fpath, img.Data, 0o644); err != nil {
 			slog.Error("claudeSession: save image failed", "error", err)
 			continue
+		}
+		// 复用引擎已派生的 FileName（记录与落盘单一名称）；无则自派生。
+		if img.FileName == "" {
+			img.FileName = fname
+			images[i] = img
 		}
 		savedPaths = append(savedPaths, fpath)
 		slog.Debug("claudeSession: image saved", "path", fpath, "size", len(img.Data))
@@ -1871,6 +1890,10 @@ func (cs *claudeSession) setPermissionMode(mode string) {
 	cs.autoApprove.Store(mode == "bypassPermissions")
 	cs.acceptEditsOnly.Store(mode == "acceptEdits")
 	cs.dontAsk.Store(mode == "dontAsk")
+}
+
+func (cs *claudeSession) SetImageRecorder(fn func(imageDiskName string)) {
+	cs.imageRecorder = fn
 }
 
 func (cs *claudeSession) SetLiveMode(mode string) bool {

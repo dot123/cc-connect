@@ -4673,6 +4673,7 @@ func (e *Engine) hasInteractiveState(key string) bool {
 // when the turn ends. A second message for the same session while it is busy
 // is refused, not queued.
 func (e *Engine) runTargetSessionTurn(p Platform, msg *Message, agent Agent, sessions *SessionManager, interactiveKey, workspaceDir string) {
+
 	var target *Session
 	for _, s := range sessions.ListSessions(msg.SessionKey) {
 		if s.ID == msg.TargetSessionID {
@@ -5938,8 +5939,15 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	for _, f := range msg.Files {
 		inboundAtts = append(inboundAtts, f.FileName)
 	}
-	for _, img := range msg.Images {
-		inboundAtts = append(inboundAtts, "image:"+img.FileName)
+	// 图片由落盘点（session 写盘处）记录：supported agent（claudecode）以落盘
+	// 名记 chats（记录=磁盘）；未实现的 agent 由此处兜底记录。
+	// claudecode 的 claudeSession 实现落盘点 recorder（写盘时以落盘名记
+	// chats）——图片由落盘点独占记录，此处不得兜底再记一条（否则双记录：
+	// 引擎空名一条 + 落盘点派生名一条）。其余 agent 无落盘点实现，走兜底。
+	if _, ok := agent.(ImageRecorderSetter); !ok && agent.Name() != "claudecode" {
+		for _, img := range msg.Images {
+			inboundAtts = append(inboundAtts, "image:"+img.FileName)
+		}
 	}
 	if msg.Audio != nil && msg.Audio.MimeType != "" {
 		inboundAtts = append(inboundAtts, "audio:"+msg.Audio.MimeType)
@@ -6073,6 +6081,19 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	sendDone := make(chan error, 1)
 	go func() {
 		session.RecordAgentPrompt(promptContent, len(msg.Images) > 0 || len(msg.Files) > 0)
+		if setter, ok := as.(ImageRecorderSetter); ok {
+			setter.SetImageRecorder(func(imageDiskName string) {
+				if session.chatLogger != nil {
+					session.chatLogger(HistoryEntry{
+						Role:          "user",
+						Content:       msg.Content,
+						Timestamp:     time.Now(),
+						PlatformMsgID: msg.MessageID,
+						Attachments:   []string{"image:" + imageDiskName},
+					})
+				}
+			})
+		}
 		err := e.sendInteractiveAgent(as, promptContent, msg.MessageID, msg.Images, msg.Files,
 			msg.committedVoiceReceipt, msg.committedInboundReceipt, p, msg.SessionKey, msg.UserID)
 		if err == nil && bootstrapHistory {

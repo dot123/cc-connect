@@ -301,6 +301,13 @@ type TypingIndicatorDone interface {
 	AddDoneReaction(replyCtx any)
 }
 
+// ImageRecorderSetter 由落盘点（session 写盘）回调：图片写盘成功后用它以
+// 落盘名（img_<millis>_<i>.jpg）记录 chats——记录与磁盘单一名称、在落盘点生成。
+// 未实现的 agent（如 codex）由引擎兜底记录。
+type ImageRecorderSetter interface {
+	SetImageRecorder(fn func(imageDiskName string))
+}
+
 // AtMentionSender is an optional interface for platforms that support @mention in
 // reply messages (e.g. DingTalk). Platforms that implement this interface can
 // include @user notifications when replying in group chats.
